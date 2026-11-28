@@ -16,6 +16,7 @@ import {
   type ShellKind,
 } from "./session";
 import type { GitInfo } from "./git";
+import { ThemeButton } from "./ThemeButton";
 
 type Tab = { key: string; layout: L.Node | null; root: string | null; focus: string; shell?: string };
 
@@ -285,6 +286,7 @@ export function Sidebar({
             >
               {picker ? "닫기" : "새 대화"}
             </button>
+            <ThemeButton />
             {onRemote ? (
               <button className="side-remote" onClick={onRemote} title="폰 연결" aria-label="폰 연결">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { startTheme } from "./theme-mode";
 import "./theme.css";
 import "./app.css";
 
@@ -16,4 +17,6 @@ const boot = () => createRoot(document.getElementById("root")!).render(<App />);
 // `document.fonts.ready` 만으로는 안 된다 — 아직 아무것도 안 그렸으니 그 폰트를
 // 쓰는 요소가 없고, 쓰이지 않는 @font-face 는 애초에 받아 오지도 않는다.
 // 이름을 대고 직접 부탁해야 받아 온다.
+// 첫 그림 전에 낮밤을 걸어야 밝은 판이 한 번 번쩍이지 않는다.
+startTheme();
 document.fonts.load('16px "Cascadia Code"').then(boot, boot);

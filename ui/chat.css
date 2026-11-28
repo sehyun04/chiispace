@@ -130,8 +130,8 @@
 }
 
 .bubble.queued {
-  background: #fdf0d0;
-  color: #6b5320;
+  background: var(--tint-sun);
+  color: var(--tint-sun-ink);
   box-shadow: none;
 }
 
@@ -153,7 +153,7 @@
 .msg-tag {
   font-size: 10px;
   font-weight: 700;
-  color: #96762a;
+  color: var(--tag-sun);
   margin: 0 3px 3px;
 }
 
@@ -166,7 +166,7 @@
   overflow: hidden;
 }
 .tool.bad {
-  background: #f8e8e4;
+  background: var(--tint-bad);
 }
 
 .tool-head {
@@ -184,7 +184,7 @@
   min-width: 0;
 }
 .tool-head:hover {
-  background: rgba(107, 84, 66, 0.05);
+  background: var(--wash);
 }
 
 .tool-caret {
@@ -282,10 +282,10 @@
   user-select: none;
 }
 .diff .add {
-  background: #e4f0e0;
+  background: var(--tint-add);
 }
 .diff .del {
-  background: #f8e4e2;
+  background: var(--tint-del);
 }
 
 /* ── 그 밖의 카드 ── */
@@ -316,7 +316,7 @@
   margin: 0 0 8px 38px;
   border-radius: var(--radius-sm);
   /* 도구 묶음(종이색)과 갈리게 옅은 하늘. 보라 바탕(#f2edf5)이었다. */
-  background: #ecf4f8;
+  background: var(--tint-think);
   overflow: hidden;
 }
 .think .tool-head {
@@ -470,7 +470,7 @@
   border-radius: 4px;
 }
 .md-pre-btn:hover {
-  background: rgba(107, 84, 66, 0.09);
+  background: var(--wash-2);
 }
 .msg.mine .md-pre-btn,
 .msg.mine .md-pre-lang {
@@ -791,7 +791,7 @@
 
 .note.bad {
   color: var(--bad);
-  background: #f8e8e4;
+  background: var(--tint-bad);
 }
 /* `/export` 의 저장 경로처럼 띄어쓰기 없는 긴 줄도 칸 안에서 접는다. */
 .stream-notice {

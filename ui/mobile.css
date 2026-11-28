@@ -127,7 +127,7 @@ body {
   padding: 8px 16px;
   border: 0;
   background: var(--sun);
-  color: var(--ink);
+  color: var(--on-pastel);
   font: inherit;
   font-size: 13px;
   font-weight: 700;
@@ -192,14 +192,14 @@ body {
 /* 허락을 기다리는 칸이 목록에서 먼저 눈에 들어와야 한다 — 그것 때문에 폰을 연다. */
 .m-chip.wait {
   background: var(--sun);
-  color: var(--ink);
+  color: var(--on-pastel);
 }
 .m-chip.busy {
-  background: #e4f1f8;
+  background: var(--tint-sky);
   color: var(--link);
 }
 .m-chip.off {
-  background: #f8e4e2;
+  background: var(--tint-del);
   color: var(--bad);
 }
 
@@ -233,11 +233,11 @@ body {
   font-weight: 700;
 }
 .m-pc-state.on {
-  background: #e4f1f8;
+  background: var(--tint-sky);
   color: var(--link);
 }
 .m-pc-state.off {
-  background: #f8e4e2;
+  background: var(--tint-del);
   color: var(--bad);
 }
 .m-pc-head ~ .m-empty {

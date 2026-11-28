@@ -522,7 +522,8 @@ claude 가 값이 아니라 **존재 여부**만 보기 때문이다.
 | `ui/usage.ts` · `ui/usePlanUsage.ts` | 구독 사용 한도(`get_usage`)·문맥 게이지 값 해석(단위 검증) · 모든 Claude 칸이 같이 보는 한도 조회 |
 | `ui/palette.ts` | 입력바 `/` 명령 목록 — 줄 항목·claude 가 준 명령·터미널 칸 고정 목록(단위 검증) |
 | `ui/transcript.ts` · `ui/tools.ts` · `ui/live.ts` | 대화 파일 평탄화 · 도구 한 줄 요약 · SSE 모으기 (React 없음, 단위 검증) |
-| `ui/app.css` · `ui/theme.css` · `ui/chat.css` | 치이카와 테마 |
+| `ui/app.css` · `ui/theme.css` · `ui/chat.css` | 치이카와 테마 — 낮 판과 밤 판(`data-theme="night"`, 색은 chiiOS 홈과 같은 값) |
+| `ui/theme-mode.ts` · `ui/ThemeButton.tsx` | 낮밤 고르기(자동=저녁 7시~아침 7시·낮·밤·시스템, `chii-theme` 에 저장, 단위 검증) · 옆칸 맨 아래 단추 |
 | `ui/assets/faces/` · `scripts/make-motion.py` · `scripts/make-icon.py` | 얼굴 그림과 움직임 · 그 얼굴로 굽는 앱 아이콘(3인방) |
 | `scripts/test.mjs` · `scripts/deploy.mjs` | 검증 한 줄 · 고정 경로 배포 |
 

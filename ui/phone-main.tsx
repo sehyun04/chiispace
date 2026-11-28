@@ -14,9 +14,12 @@ import { b64u, newKey } from "./phone-crypto";
 import { installRemote } from "./remote-shim";
 import { deviceName, roomFromHash, updateAction } from "./phone";
 import { Pair, Phone, type PhonePc } from "./Mobile";
+import { startTheme } from "./theme-mode";
 import "./theme.css";
 import "./chat.css";
 import "./mobile.css";
+
+startTheme();
 
 const roomOf = (page: string) => /\/r\/([0-9a-f]{32})\/?$/i.exec(page)?.[1]?.toLowerCase() ?? null;
 // 중계 주소는 방마다 다르다(`/r/<방>/`). 같은 중계에 방이 여럿이어도 짝지은 키가 섞이지 않게 주소로 가른다. 묶인 다른 PC 도

@@ -108,6 +108,63 @@
   /* 생각 묶음. 원래 보라(#7a5d99)였는데 보라를 쓰지 않는다(11월 3일 사용자) — 하치와레 하늘을 낮춘 색이다.
      링크(--link)보다 채도를 내려 링크로 읽히지 않게 했다. 묶음 바탕(#ecf4f8) 위 4.90 */
   --think: #3d6f8c; /* 5.36 */
+  /* 흰 글자를 얹는 바탕. 밤에는 글자색(--link·--bad)이 밝아져 흰 글자가 안 읽히므로 바탕만 따로 둔다 */
+  --link-fill: var(--link);
+  --bad-fill: var(--bad);
+  /* 파스텔 바탕(--sun 등) 위 글자. 파스텔은 밤에도 그대로라 그 위 글자도 낮의 갈색으로 고정한다 */
+  --on-pastel: #5b4433;
+
+  /* 옅은 바탕들. 밤에 같이 갈아 끼우려고 변수로 모았다 — 값은 원래 자리에 박혀 있던 그대로다 */
+  --tint-sun: #fdf0d0; /* 대기 중인 말풍선 */
+  --tint-sun-ink: #6b5320;
+  --tag-sun: #96762a;
+  --tint-bad: #f8e8e4; /* 실패한 도구·알림 */
+  --tint-add: #e4f0e0;
+  --tint-del: #f8e4e2;
+  --tint-think: #ecf4f8;
+  --tint-sky: #e4f1f8;
+  --wash: rgba(107, 84, 66, 0.05); /* 누를 수 있는 줄의 hover */
+  --wash-2: rgba(107, 84, 66, 0.09);
+  --dim-bg: rgba(91, 68, 51, 0.18);
+  /* 상표색 #D97757 은 종이 바탕에서 2.9 라 그래픽 기준(3)에 못 미친다. 같은 계열의 진한 쪽이 3.9 다. */
+  --claude-mark: #c15f3c;
 
   color-scheme: light;
+}
+
+/* 밤. chiiOS 홈(home/static/app.css)의 밤 값을 그대로 옮겼다 — 두 화면을 나란히 켜 두므로 같은 색이어야 한다.
+ * 바탕은 불 끈 방의 코코아, 하늘·햇살·볼터치는 색조를 두고 밝기만 올렸다. 보라는 쓰지 않는다.
+ * chiiOS 에 없는 값(--outline·대화 화면 색)은 같은 규칙으로 맞췄고, 글자색은 밤 카드 바탕(#2a221c)에 대고 4.5 를 넘긴다.
+ * 캐릭터 포인트색과 흰 글자를 얹는 바탕(--me 등)은 낮 그대로 둔다 — 흰 글자 대비가 이미 맞춰져 있다. */
+:root[data-theme="night"] {
+  --paper: #231c17;
+  --paper-2: #1b1612;
+  --card: #2a221c;
+  --ink: #f1e4d1;
+  --ink-2: #d5c3ab;
+  --ink-3: #b39d85;
+  /* 손그림 그림자·캐릭터 테두리. 바탕보다 밝아야 선으로 보이지만 글자만큼 튀면 상자가 먼저 눈에 든다 */
+  --outline: #7d6855;
+  --line: #43372d;
+
+  --link: #a8d8f3; /* chiiOS 밤 --sky-ink */
+  --link-fill: #2f7aa8;
+  --bad: #f08a84; /* chiiOS 밤 --red */
+  --bad-fill: #c34741;
+  --think: #9cc6dc;
+
+  --tint-sun: #3b3121;
+  --tint-sun-ink: #ecd38f;
+  --tag-sun: #e5c66f;
+  --tint-bad: #44292c;
+  --tint-add: #26372a;
+  --tint-del: #46272a;
+  --tint-think: #203646;
+  --tint-sky: #203646;
+  --wash: rgba(255, 240, 220, 0.05);
+  --wash-2: rgba(255, 240, 220, 0.09);
+  --dim-bg: rgba(10, 6, 4, 0.5);
+  --claude-mark: #e08a66;
+
+  color-scheme: dark;
 }

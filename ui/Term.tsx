@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { delegateTerminalQueries } from "./terminal-queries";
 import { powerShellOutput } from "./powershell-render";
+import { currentShade, EVENT as THEME_EVENT } from "./theme-mode";
 import "@xterm/xterm/css/xterm.css";
 
 /** 치이카와 팔레트로 맞춘 xterm 테마. 밝은 바탕이라 ANSI 색은 채도를 낮춰야
@@ -40,17 +41,43 @@ const THEME = {
   brightWhite: "#5b4433",
 };
 
-/** ANSI 16색을 테마 순서대로. 팔레트 번호를 색으로 바꿀 때 쓴다. */
-const P16 = [
-  THEME.black, THEME.red, THEME.green, THEME.yellow,
-  THEME.blue, THEME.magenta, THEME.cyan, THEME.white,
-  THEME.brightBlack, THEME.brightRed, THEME.brightGreen, THEME.brightYellow,
-  THEME.brightBlue, THEME.brightMagenta, THEME.brightCyan, THEME.brightWhite,
-];
+/** 밤 팔레트. chiiOS 홈 터미널(home/static/term.js 의 NIGHT)과 같은 값이다 — 두 화면의 터미널이 같은 색으로 보여야 한다.
+ *  자홍 자리도 보라가 아니라 코코아다. */
+const NIGHT = {
+  background: "#231c17",
+  foreground: "#f1e4d1",
+  cursor: "#f1e4d1",
+  cursorAccent: "#231c17",
+  selectionBackground: "#7cc0e64d",
+  black: "#5c4d41",
+  red: "#f08a84",
+  green: "#9fcf9a",
+  yellow: "#e5c66f",
+  blue: "#7cc0e6",
+  magenta: "#d9a978",
+  cyan: "#80c9c4",
+  white: "#d2c0a8",
+  brightBlack: "#a08b74",
+  brightRed: "#ffaaa4",
+  brightGreen: "#b9e2b4",
+  brightYellow: "#f3dc96",
+  brightBlue: "#a8d8f3",
+  brightMagenta: "#ebc49c",
+  brightCyan: "#a6ddd9",
+  brightWhite: "#f6ecdd",
+};
+
+const themeNow = () => (currentShade() === "night" ? NIGHT : THEME);
 
 /** xterm 256 팔레트. 16~231 은 6x6x6 정육면체, 232~255 는 회색 계단이다. */
 function palette(n: number): string {
-  if (n < 16) return P16[n];
+  if (n < 16) {
+    const T = themeNow();
+    return [
+      T.black, T.red, T.green, T.yellow, T.blue, T.magenta, T.cyan, T.white,
+      T.brightBlack, T.brightRed, T.brightGreen, T.brightYellow, T.brightBlue, T.brightMagenta, T.brightCyan, T.brightWhite,
+    ][n];
+  }
   if (n < 232) {
     const step = [0, 95, 135, 175, 215, 255];
     const i = n - 16;
@@ -93,7 +120,7 @@ function lineHtml(line: import("@xterm/xterm").IBufferLine): string {
     if (c.getWidth() === 0) continue;
     let fg = c.isFgDefault() ? "" : c.isFgRGB() ? rgbOf(c.getFgColor()) : palette(c.getFgColor());
     let bg = c.isBgDefault() ? "" : c.isBgRGB() ? rgbOf(c.getBgColor()) : palette(c.getBgColor());
-    if (c.isInverse()) [fg, bg] = [bg || THEME.background, fg || THEME.foreground];
+    if (c.isInverse()) [fg, bg] = [bg || themeNow().background, fg || themeNow().foreground];
     const style =
       (fg ? `color:${fg};` : "") +
       (bg ? `background:${bg};` : "") +
@@ -188,7 +215,7 @@ export function Term({
     if (!el) return;
 
     const t = new Terminal({
-      theme: THEME,
+      theme: themeNow(),
       // "Mono" 붙은 변형을 쓰면 안 된다 — 한글까지 한 칸에 욱여넣어 글자가 겹친다.
       fontFamily: '"D2KodingLigature Nerd Font", "Cascadia Code", "D2Coding", monospace',
       fontSize,
@@ -401,6 +428,13 @@ export function Term({
       invoke("pty_resize", { id, cols: t.cols, rows: t.rows }).catch(() => {});
     });
     ro.observe(el);
+
+    // 낮밤이 바뀌면 열린 칸도 다시 칠한다. PTY 를 다시 열지 않도록 effect 를 새로 돌리지 않고 옵션만 바꾼다.
+    const repaint = () => {
+      t.options.theme = themeNow();
+    };
+    document.addEventListener(THEME_EVENT, repaint);
+    unlisteners.push(() => document.removeEventListener(THEME_EVENT, repaint));
 
     return () => {
       alive = false;
