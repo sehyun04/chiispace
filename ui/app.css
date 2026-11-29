@@ -206,7 +206,7 @@ body {
   background: var(--card);
 }
 .prow.on {
-  background: var(--sky);
+  background: var(--pick);
   color: #fff;
 }
 
@@ -295,7 +295,7 @@ body {
   color: var(--ink-2);
 }
 .cp.on {
-  background: var(--sky);
+  background: var(--pick);
   color: #fff;
 }
 
@@ -609,7 +609,7 @@ body {
   cursor: pointer;
 }
 .sp:hover {
-  background: var(--sky);
+  background: var(--pick);
   color: #fff;
 }
 
