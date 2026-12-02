@@ -26,6 +26,7 @@ mod remote;
 mod remote_crypto;
 mod phone_transcript;
 mod session_move;
+mod update;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -316,6 +317,8 @@ pub fn run() {
             app.manage(launchers::install(app.path().app_cache_dir()?)?);
             app.manage(remote::Remote::load(app.handle()));
             app.manage(session_move::Moves::default());
+            app.manage(update::Update::new());
+            update::start();
             remote::boot(app.handle());
             arm_autosend(app.handle());
             Ok(())
@@ -375,6 +378,8 @@ pub fn run() {
             session_move::session_move_folders,
             session_move::session_move_clone,
             session_move::this_pc_name,
+            update::update_status,
+            update::update_relaunch,
             codex_stream::codex_stream_start,
             codex_stream::codex_stream_request,
             codex_stream::codex_stream_answer,

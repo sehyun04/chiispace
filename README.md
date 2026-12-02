@@ -326,6 +326,11 @@ origin/master 를 커밋 그대로의 임시 워크트리에서 굽고(작업본
 앱·CLI·세션을 백업하고 바꾸고 해시를 확인해 [배포 기록](docs/DEPLOYS.md)에 한 줄을 붙인다. 전체 검증은 `--verify` 를 줄 때만
 돌린다(쓰는 사람이 사용자 하나라 빨리 받아 써 보는 쪽을 골랐다). 앱이 떠 있으면 멈춘다. `--dry-run` 은 굽기까지만 한다.
 
+같은 exe 는 GitHub 릴리스로도 올라가고, 소스가 없는 PC(데스크톱)는 `scripts/chiispace-update.ps1` 로 깐 `C:\chiispace` 에서 받는다.
+켜 둔 앱은 30분마다 그 업데이터를 조용히 돌려 새 판을 받아 두고, 자기 exe 자리의 파일이 켤 때와 달라지면 옆칸에
+[새 판 받음 · 다시 켜기]를 띄운다(`src-tauri/src/update.rs`, `ui/UpdateNotice.tsx`). 누르면 창 닫기와 같은 길로 끄고, 다 내려간 뒤
+도우미가 새 판을 띄운다. 노트북에서 떠 있는 앱 옆에 deploy.mjs 가 놓은 판도 같은 단추로 넘어간다. 저절로 다시 켜지는 않는다.
+
 Windows 첫 빌드에서는 `scripts/prepare-conpty.ps1`이 Microsoft NuGet에서 고정 버전의
 ConPTY 패키지를 받아 SHA-256을 검사하고 `OUT_DIR`에 풀어 둔다. 이후 빌드는 검증한 캐시를
 재사용한다. DLL·호스트·MIT 고지를 exe에 포함하므로 배포 파일은 여전히 앱과 CLI 두 개다.

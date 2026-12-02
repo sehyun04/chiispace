@@ -5,7 +5,7 @@
 #   처음 깔기  powershell -ExecutionPolicy Bypass -File chiispace-update.ps1 -Install
 #              (C:\chiispace 에 받고, 바탕화면·시작 메뉴 바로가기를 이 스크립트 -Launch 로 건다)
 #   바로가기   ... -Launch   새 판이 있으면 받고 켠다. 떠 있으면 받아만 두고(다음 실행부터) 그 창을 앞으로
-#   손으로     ... (인자 없음) 받기만
+#   손으로     ... (인자 없음) 받기만. 켜 둔 앱도 30분마다 이렇게 돌려 받아 두고 옆칸에 [다시 켜기]를 띄운다(src-tauri/src/update.rs)
 param([switch]$Install, [switch]$Launch, [string]$Dir = 'C:\chiispace')
 $ErrorActionPreference = 'Stop'
 # PS 5.1 의 진행 막대는 내려받기를 몇 배 느리게 만든다

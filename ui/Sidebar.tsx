@@ -17,6 +17,7 @@ import {
 } from "./session";
 import type { GitInfo } from "./git";
 import { ThemeButton } from "./ThemeButton";
+import { UpdateNotice } from "./UpdateNotice";
 
 type Tab = { key: string; layout: L.Node | null; root: string | null; focus: string; shell?: string };
 
@@ -277,6 +278,7 @@ export function Sidebar({
               ) : null}
             </div>
           ) : null}
+          <UpdateNotice />
           <div className="side-bottom">
             <button
               className={picker ? "newtab on" : "newtab"}

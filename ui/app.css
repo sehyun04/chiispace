@@ -390,6 +390,28 @@ body {
   border-color: var(--outline);
 }
 
+/* 새 판을 받아 둔 뒤의 [다시 켜기](UpdateNotice.tsx). 눌러야 할 일이라 점선 단추들과 달리 채운다 */
+.side-update {
+  width: 100%;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--link-fill);
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+  cursor: pointer;
+}
+.side-update:hover {
+  filter: brightness(1.08);
+}
+
 /* 새 대화 상대. 캐릭터 고르는 칸과 같은 자리·같은 모양으로 둔다 — 둘 다
    "누르면 그 자리에서 펼쳐지고 고르면 닫힌다"라 규칙이 하나면 익히기 쉽다. */
 .contacts {
