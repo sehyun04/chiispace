@@ -27,6 +27,7 @@ import { OpenSubContext, SubagentView, type SubTarget } from "./SubagentView";
 import { LiveRows, Row } from "./ChatRows";
 import { Composer, type Transport } from "./Composer";
 import type { PaletteCommand } from "./palette";
+import { replyChoices } from "./reply-choices";
 import "./chat.css";
 
 export type { Transport };
@@ -246,6 +247,15 @@ export function Chat({
 
   const lastIsAgent = last?.kind === "bubble" && last.role !== "user" && !sent.length;
   const empty = items.length === 0 && !sent.length && !stream;
+  // 글로 물은 선택지는 마지막 답이 그 물음으로 끝났고 이 칸이 다음 말을 받을 수 있을 때만 단추로 붙인다.
+  // 턴이 도는 중이거나 카드로 온 질문을 기다리는 중에 누르면 엉뚱한 차례에 말이 끼어든다.
+  const lastText = last?.kind === "bubble" && last.role !== "user" ? last.text : "";
+  const choices = useMemo(() => (lastText ? replyChoices(lastText) : null), [lastText]);
+  const canPick = !!choices && !!paneId && live && !waiting && !working && !streaming && !sent.length;
+  const pick = (text: string) => {
+    const undo = onSent(text);
+    transport.send(text).catch(() => undo());
+  };
 
   return (
     <div className="chat">
@@ -292,6 +302,18 @@ export function Chat({
                 </div>
               </div>
             ))}
+            {canPick && choices && (
+              <div className="reply-choices" role="group" aria-label={choices.question || "고를 수 있는 답"}>
+                <div className="ask-opts">
+                  {choices.options.map((o) => (
+                    <button key={o.send} className="ask-opt" title={o.send} onClick={() => pick(o.send)}>
+                      <span className="ask-opt-label">{o.key ? `${o.key}. ${o.label}` : o.label}</span>
+                      {o.desc ? <span className="ask-opt-desc">{o.desc}</span> : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {stream && <LiveRows live={stream} slug={slug} name={name} showFace={!lastIsAgent} />}
             {activity ?? (agent === "claude" && <SubAgents session={id} />)}
             {agent === "codex" && working && !waiting && <div className="note" role="status">Codex 작업 중</div>}

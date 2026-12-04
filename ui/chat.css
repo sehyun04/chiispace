@@ -1181,6 +1181,14 @@ button.note.launch::after {
 .ask-opt.on .ask-opt-desc {
   color: #fff;
 }
+/* 글로 물은 선택지. 말풍선 왼쪽 끝(얼굴 30 + 틈 8)에 맞춰 그 답에 딸린 것으로 보이게 한다. */
+.reply-choices {
+  margin: -6px 0 12px 38px;
+  max-width: min(78%, 420px);
+}
+.reply-choices .ask-opts {
+  margin-top: 0;
+}
 .ask-typed {
   width: 100%;
   margin-top: 6px;
