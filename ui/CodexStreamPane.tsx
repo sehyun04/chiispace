@@ -20,7 +20,7 @@ import type { SubTarget } from "./SubagentView";
 
 type Session = Extract<StreamChat, { agent: "codex" }>;
 type Event = { id: string; run: string; seq: number; message: Data };
-export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy, onChange, onAgents, onDisconnect, onFolder, onResume, onTerminal }: {
+export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy, onChange, onAgents, onDisconnect, onFolder, onResume, onNew, onTerminal }: {
   id: string; chat: Session; slug?: string; name?: string; focused: boolean;
   onTitle: (id: string, title: string) => void;
   onBusy: (id: string, busy: boolean) => void;
@@ -31,6 +31,7 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
   onFolder: (id: string, agent: "codex", cwd: string) => void;
   /** `/resume` 에서 사용자가 고른 지난 대화로 이 칸을 다시 연다. */
   onResume: (id: string, session: string) => void;
+  onNew: (id: string, model?: string) => void;
   /** 로그인처럼 터미널이 꼭 필요한 일을 새 탭의 터미널에서 돌린다. */
   onTerminal: (cmd: string, title: string) => void;
 }) {
@@ -40,6 +41,7 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
   const [ready, setReady] = useState(false);
   const [failure, setFailure] = useState("");
   const [boot, setBoot] = useState(0);
+  const reconnecting = useRef(false);
   const [models, setModels] = useState<Data[]>([]);
   const [settings, setSettings] = useState<CodexSettings & { sandbox?: Data }>({});
   const settingsRef = useRef(settings);
@@ -66,7 +68,13 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
   const seq = useRef(0);
   const titled = useRef(false);
   const modelSelect = useRef<HTMLSelectElement>(null);
-  const report = (error: unknown) => setFailure(String(error));
+  const report = (error: unknown) => {
+    const message = String(error);
+    setFailure(message.endsWith(" already has an active writer")
+      ? "다른 Codex 연결이 이 대화를 사용 중이야. 그 칸이나 터미널을 닫은 뒤 다시 연결해 줘."
+      : message);
+  };
+  const stop = (token = run.current) => token ? invoke<void>("codex_stream_stop", { id, run: token }) : Promise.resolve();
   const request = (method: string, params: Data = {}) => invoke<Data>("codex_stream_request", { id, run: run.current, method, params });
   const usage = useCodexUsage(() => request("account/rateLimits/read"), ready, state.busy);
   const openThread = async (method: "thread/start" | "thread/resume", params: Data) => {
@@ -114,7 +122,7 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
       if (!active) { unlisten(); return; }
       try {
         token = await invoke<string>("codex_stream_start", { id, cwd: chat.cwd });
-        if (!active) { await invoke("codex_stream_stop", { id, run: token }); return; }
+        if (!active) { await stop(token); return; }
         run.current = token;
         await request("initialize", { clientInfo: { name: "chiispace", title: "치이스페", version: "0.1.0" }, capabilities: { experimentalApi: true } });
         if (!active) return;
@@ -143,12 +151,15 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
         setModels(choices);
         onChange(id, { settingsPending: isSettingsPending(choices) });
         setReady(true);
-      } catch (e) { if (active) report(e); }
+      } catch (e) {
+        if (active) report(e);
+        await stop(token).catch(() => {});
+      }
     })().catch(e => { if (active) report(e); });
     return () => {
       active = false;
       unlisten?.();
-      if (token) void invoke("codex_stream_stop", { id, run: token });
+      if (token) void stop(token).catch(() => {});
       if (run.current === token) run.current = "";
     };
     // 서버가 발급한 대화 ID를 저장해도 현재 프로세스를 다시 띄우지 않는다.
@@ -181,10 +192,15 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
     if (ready && focused) (window as unknown as { __chats?: Record<string, HTMLTextAreaElement | null> }).__chats?.[id]?.focus();
   }, [ready, focused, id]);
 
-  const fresh = async () => {
-    if (latest.current.busy || latest.current.agents.some(agentActive)) throw new Error("진행 중인 답과 서브에이전트가 끝난 뒤 새 대화를 열어 줘");
-    const opened = await openThread("thread/start", chat.cwd ? { cwd: chat.cwd } : {});
-    applyThread(opened, true, { model: settingsRef.current.model }); titled.current = false; onTitle(id, "새 대화");
+  const releaseThread = async (change: () => void) => {
+    const token = run.current;
+    await stop(token);
+    if (run.current === token) change();
+  };
+  const changeIdleThread = (change: () => void) => {
+    if (!ready || sending.current || latest.current.busy || latest.current.agents.some(agentActive)) return;
+    sending.current = true; setDispatching(true);
+    void releaseThread(change).catch(report).finally(() => { sending.current = false; setDispatching(false); });
   };
   const send = async (text: string, images?: readonly Pick<Picture, "url">[], allowCommands = true) => {
     if (!ready || sending.current) throw new Error("Codex 연결을 기다려 줘");
@@ -197,7 +213,11 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
       }
       if (command === "/model") { modelSelect.current?.focus(); return; }
       if (command === "/status" || command === "/permissions") { setStatus(true); return; }
-      if (command === "/new" || command === "/clear") { await fresh(); return; }
+      if (command === "/new" || command === "/clear") {
+        if (latest.current.busy || latest.current.agents.some(agentActive)) throw new Error("진행 중인 답과 서브에이전트가 끝난 뒤 새 대화를 열어 줘");
+        await releaseThread(() => { onTitle(id, "새 대화"); onNew(id, settingsRef.current.model); });
+        return;
+      }
       if (command === "/compact") { await request("thread/compact/start", { threadId: latest.current.thread }); return; }
       if (command === "/rename") {
         if (!args.length) throw new Error("/rename 뒤에 대화 이름을 적어 줘");
@@ -344,7 +364,7 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
     },
     statusOpen: status,
     onStatus: () => setStatus(v => !v),
-    folder: { path: chat.cwd, fresh: !state.entries.length, disabled, onPick: to => onFolder(id, "codex", to) },
+    folder: { path: chat.cwd, fresh: !state.entries.length, disabled, onPick: to => changeIdleThread(() => onFolder(id, "codex", to)) },
     statusClass: "codex-status",
     meter: fiveHour,
     meters: [fiveHour, sevenDay].filter((m): m is Meter => !!m),
@@ -377,8 +397,7 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
       },
       run: (v?: string) => {
         if (!v || v === state.thread) return;
-        onTitle(id, titles.current.get(v) || "지난 대화");
-        onResume(id, v);
+        changeIdleThread(() => { onTitle(id, titles.current.get(v) || "지난 대화"); onResume(id, v); });
       },
     }]),
     { name: "login", hint: "로그인 — 새 탭의 터미널에서 codex login", run: () => onTerminal("codex login", "로그인") },
@@ -407,11 +426,13 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
         <CodexRequestCards state={state} disabled={answering !== null} answer={(p, result, error) => void answer(p, result, error).catch(report)} />
         {(failure || state.error) && <div className="note bad" role="alert">{failure || state.error}</div>}
         {!ready && failure && <button className="ask-go" onClick={async () => {
-          const token = run.current;
+          if (reconnecting.current) return;
+          reconnecting.current = true;
           try {
-            if (token) await invoke("codex_stream_stop", { id, run: token });
+            await stop();
             setBoot(n => n + 1);
           } catch (e) { report(e); }
+          finally { reconnecting.current = false; }
         }}>다시 연결</button>}
       </>} />
   </>;

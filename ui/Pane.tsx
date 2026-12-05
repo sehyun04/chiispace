@@ -63,6 +63,7 @@ export type PaneProps = {
   onCodexDisconnect: (id: string, session: string, run: string) => void;
   onFolder: (id: string, agent: StreamChat["agent"], cwd: string) => void;
   onResume: (id: string, session: string) => void;
+  onCodexNew: (id: string, model?: string) => void;
   onTerminal: (cmd: string, title: string) => void;
 };
 
@@ -162,13 +163,13 @@ export function Pane(p: PaneProps) {
       {p.sub ? (
         <SubPane id={id} sub={p.sub} slug={slug} onTitle={p.onStreamTitle} codexRun={p.codexSubRun} />
       ) : p.stream?.agent === "codex" ? (
-        // 폴더를 바꾸거나(새 대화) /resume 으로 다른 대화를 고르면 칸을 새로 그려 통로도 새로 연다.
+        // Codex 서버는 thread/start 뒤에도 이전 대화를 쥘 수 있어 대화가 바뀔 때 통로도 바꾼다.
         <CodexStreamPane key={`${p.stream.cwd}#${p.streamEpoch}`} id={id} chat={p.stream as CodexChat}
           slug={slug} name={who}
           focused={p.on}
           onTitle={p.onStreamTitle} onBusy={p.onStreamBusy} onChange={p.onCodexChange} onFolder={p.onFolder}
           onAgents={p.onCodexAgents} onDisconnect={p.onCodexDisconnect}
-          onResume={p.onResume} onTerminal={p.onTerminal} />
+          onResume={p.onResume} onNew={p.onCodexNew} onTerminal={p.onTerminal} />
       ) : p.stream ? (
         <ClaudeStreamPane
           key={`${p.stream.cwd}#${p.streamEpoch}`}

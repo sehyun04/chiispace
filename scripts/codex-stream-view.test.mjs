@@ -183,6 +183,13 @@ test("터미널 없는 Codex: 두 칸·승인·질문·서브에이전트·그�
     commands.push({ id, send: mark + " 한글\n다음 줄" });
     await until(() => pane(id).theirs?.includes(mark + suffix) && !pane(id).stop, mark + " 응답");
   };
+  const resume = async (id, mark) => {
+    commands.push({ id, send: "/resume" });
+    await until(() => pane(id).value === "/resume " && pane(id).palette?.some(t => t.includes(mark)), "지난 대화 목록");
+    const choice = pane(id).palette.findIndex(t => t.includes(mark));
+    for (let i = 0; i < choice; i++) commands.push({ id, key: "ArrowDown" });
+    commands.push({ id, key: "Enter" });
+  };
   const shot = (app, name) => {
     if (process.env.CHIISPACE_TEST_SCREENSHOT !== "1") return;
     const r = spawnSync("powershell.exe", ["-NoProfile", "-File", "scripts/shot.ps1", "-ProcessId", String(app.pid), "-WaitSec", "1", "-Out", path.join(root, name + ".png")], { windowsHide: true, encoding: "utf8" });
@@ -325,8 +332,15 @@ test("터미널 없는 Codex: 두 칸·승인·질문·서브에이전트·그�
     assert.ok(JSON.stringify(requests.find(r => r.mark === "CS_RESUME").input).includes("CS_SECOND"));
     assert.equal(pane("%2").model, model);
     const second = saved().streams["%2"].session;
+    await resume("%1", "CS_SECOND");
+    await until(() => pane("%1").disabled && pane("%1").error?.some(text => text.includes("다른 Codex 연결이 이 대화를 사용 중")), "이미 쓰는 대화의 잠금 안내");
     commands.push({ id: "%2", send: "/new" });
-    await until(() => saved().streams?.["%2"]?.session !== second && !pane("%2").mine?.length, "새 대화 전환");
+    await until(() => saved().streams?.["%2"]?.session !== second && !pane("%2").mine?.length && pane("%2").disabled === false, "새 대화 전환");
+    commands.push({ id: "%1", button: "다시 연결" });
+    await until(() => pane("%1").mine?.some(t => t.includes("CS_SECOND")) && pane("%1").disabled === false, "/new 뒤 다른 칸에서 이전 대화 다시 연결");
+    assert.equal(saved().streams["%1"].session, second);
+    await resume("%1", "CS_FIRST");
+    await until(() => pane("%1").mine?.some(t => t.includes("CS_FIRST")) && pane("%1").disabled === false, "첫 대화로 복귀");
     await reply("CS_NEW", "%2");
     assert.deepEqual(pane("%2").error, [], "새 대화 첫 턴의 이름 저장 오류");
     assert.ok(!JSON.stringify(requests.find(r => r.mark === "CS_NEW").input).includes("CS_SECOND"));

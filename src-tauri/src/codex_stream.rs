@@ -6,27 +6,42 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 struct PendingRequest {
     method: String,
     sender: mpsc::Sender<Result<Value, String>>,
 }
 type Pending = Arc<Mutex<HashMap<String, PendingRequest>>>;
-/// 떠 있는 app-server 와, 칸마다 마지막으로 거두는 중인 app-server.
 #[derive(Default)]
-pub struct CodexStreams(Mutex<HashMap<String, Proc>>, Mutex<HashMap<String, Arc<Leaving>>>);
+pub struct CodexStreams(Mutex<Processes>);
 
 #[derive(Default)]
-struct Leaving { gone: Mutex<bool>, signal: Condvar }
+struct Processes {
+    running: HashMap<String, Proc>,
+    leaving: HashMap<String, Arc<Leaving>>,
+}
+impl Processes {
+    fn retire(&mut self, id: &str, run: &str) -> Option<(Proc, Arc<Leaving>)> {
+        if self.running.get(id)?.run != run { return None; }
+        let proc = self.running.remove(id)?;
+        let leaving = Arc::new(Leaving::default());
+        self.leaving.insert(id.to_owned(), leaving.clone());
+        Some((proc, leaving))
+    }
+}
+
+#[derive(Default)]
+struct Leaving { result: Mutex<Option<Result<(), String>>>, signal: Condvar }
 impl Leaving {
-    fn done(&self) {
-        *self.gone.lock().unwrap() = true;
+    fn finish(&self, result: Result<(), String>) {
+        *self.result.lock().unwrap() = Some(result);
         self.signal.notify_all();
     }
-    fn wait(&self, limit: Duration) {
-        let gone = self.gone.lock().unwrap();
-        let _ = self.signal.wait_timeout_while(gone, limit, |g| !*g);
+    fn wait(&self, limit: Duration) -> Result<(), String> {
+        let result = self.result.lock().unwrap();
+        let (result, _) = self.signal.wait_timeout_while(result, limit, |r| r.is_none()).unwrap();
+        result.clone().unwrap_or_else(|| Err("이전 Codex 연결이 종료되는 중이다. 잠시 뒤 다시 연결해 줘".into()))
     }
 }
 struct Proc {
@@ -35,7 +50,7 @@ struct Proc {
     child: Child,
     pending: Pending,
     scope: Arc<Mutex<ThreadScope>>,
-    _job: Job,
+    job: Job,
 }
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -60,6 +75,44 @@ impl Job {
         }
         #[cfg(not(windows))] { let _ = child; Ok(Self()) }
     }
+
+    #[cfg(windows)]
+    fn wait_empty(&self, grace: Duration) -> std::io::Result<bool> {
+        use windows_sys::Win32::System::JobObjects::*;
+        let until = Instant::now() + grace;
+        loop {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            let ok = unsafe { QueryInformationJobObject(self.0, JobObjectBasicAccountingInformation,
+                (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                std::mem::size_of_val(&info) as u32, std::ptr::null_mut()) };
+            if ok == 0 { return Err(std::io::Error::last_os_error()); }
+            if info.ActiveProcesses == 0 { return Ok(true); }
+            if Instant::now() >= until { return Ok(false); }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn shutdown(&self, child: &mut Child, grace: Duration) -> std::io::Result<()> {
+        #[cfg(windows)] {
+            // npm 실행기가 먼저 내려가도 실제 writer가 포함된 Job이 비어야 잠금이 풀린다.
+            if !self.wait_empty(grace)? {
+                use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+                if unsafe { TerminateJobObject(self.0, 1) } == 0 { return Err(std::io::Error::last_os_error()); }
+                if !self.wait_empty(Duration::from_secs(5))? {
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Codex processes still active"));
+                }
+            }
+        }
+        #[cfg(not(windows))] {
+            let until = Instant::now() + grace;
+            while Instant::now() < until && child.try_wait()?.is_none() {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if child.try_wait()?.is_none() { child.kill()?; }
+        }
+        child.wait()?;
+        Ok(())
+    }
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -79,8 +132,8 @@ fn emit_stream(app: &AppHandle, id: &str, run: &str, phone_root: Option<&str>, m
 
 pub(crate) fn phone_connection(app: &AppHandle, id: &str, session: &str) -> Option<(String, usize)> {
     let streams = app.state::<CodexStreams>();
-    let map = streams.0.lock().unwrap();
-    let proc = map.get(id)?;
+    let processes = streams.0.lock().unwrap();
+    let proc = processes.running.get(id)?;
     let scope = proc.scope.lock().unwrap();
     (scope.root.as_deref() == Some(session)).then(|| (proc.run.clone(), scope.questions.len()))
 }
@@ -252,25 +305,23 @@ fn valid_result(question: &Value, result: &Value) -> bool {
     }
 }
 
-/// 같은 칸을 다른 대화로 다시 열면(`/resume`) 앞 app-server 가 아직 내려가는 중일 수 있다. 그것이 대화를 쥔 채면
-/// 새 app-server 의 `thread/resume` 이 "already has an active writer" 로 거절된다 — `/new` 뒤 바로 전 대화로 돌아갈 때가
-/// 그렇다. 그래서 앞 것이 다 내려간 뒤에 띄운다. 기다리는 동안 웹뷰가 멈추지 않게 이 명령은 비동기다.
+// 실행 중인 서버를 빼는 순간부터 종료를 기록해야 새 연결이 그 사이에 들어오지 않는다.
 #[tauri::command]
 pub async fn codex_stream_start(app: AppHandle, id: String, cwd: String) -> Result<String, String> {
-    let leaving = app.state::<CodexStreams>().1.lock().unwrap().get(&id).cloned();
-    if let Some(prev) = leaving {
-        let wait = prev.clone();
-        tauri::async_runtime::spawn_blocking(move || wait.wait(Duration::from_secs(5))).await.map_err(|e| e.to_string())?;
-        let state = app.state::<CodexStreams>();
-        let mut left = state.1.lock().unwrap();
-        if left.get(&id).is_some_and(|p| Arc::ptr_eq(p, &prev)) { left.remove(&id); }
-    }
-    start(app, id, cwd)
+    tauri::async_runtime::spawn_blocking(move || {
+        let streams = app.state::<CodexStreams>();
+        loop {
+            let mut processes = streams.0.lock().unwrap();
+            let Some(leaving) = processes.leaving.get(&id).cloned() else {
+                return start(&app, id, cwd, &mut processes.running);
+            };
+            drop(processes);
+            leaving.wait(Duration::from_secs(5))?;
+        }
+    }).await.map_err(|e| e.to_string())?
 }
 
-fn start(app: AppHandle, id: String, cwd: String) -> Result<String, String> {
-    let streams = app.state::<CodexStreams>();
-    let mut map = streams.0.lock().unwrap();
+fn start(app: &AppHandle, id: String, cwd: String, map: &mut HashMap<String, Proc>) -> Result<String, String> {
     if map.contains_key(&id) { return Err("이 칸의 Codex가 이미 실행 중이다".into()); }
     let dir = if cwd.is_empty() { std::env::var("USERPROFILE").map_err(|e| e.to_string())? } else { cwd };
     if !std::path::Path::new(&dir).is_dir() { return Err("작업 폴더가 없다".into()); }
@@ -299,7 +350,7 @@ fn start(app: AppHandle, id: String, cwd: String) -> Result<String, String> {
             *tail = tail.chars().rev().take(2000).collect::<String>().chars().rev().collect();
         }
     });
-    map.insert(id.clone(), Proc { run: run.clone(), stdin, child, pending: pending.clone(), scope: scope.clone(), _job: job });
+    map.insert(id.clone(), Proc { run: run.clone(), stdin, child, pending: pending.clone(), scope: scope.clone(), job });
     let token = run.clone();
     let app = app.clone();
     std::thread::spawn(move || {
@@ -334,8 +385,8 @@ fn start(app: AppHandle, id: String, cwd: String) -> Result<String, String> {
                 }
                 Incoming::Reject => {
                     let state = app.state::<CodexStreams>();
-                    let mut map = state.0.lock().unwrap();
-                    let Ok(proc) = current(&mut map, &id, &token) else { break };
+                    let mut processes = state.0.lock().unwrap();
+                    let Ok(proc) = current(&mut processes.running, &id, &token) else { break };
                     let reply = json!({"id":message["id"],"error":{"code":-32601,"message":"이 대화창에서 처리할 수 없는 Codex 요청"}});
                     if write(proc, &reply).is_err() { break }
                 }
@@ -345,12 +396,11 @@ fn start(app: AppHandle, id: String, cwd: String) -> Result<String, String> {
         for (_, request) in pending.lock().unwrap().drain() { let _ = request.sender.send(Err("Codex 연결이 종료됐다".into())); }
         let own = {
             let state = app.state::<CodexStreams>();
-            let mut map = state.0.lock().unwrap();
-            if map.get(&id).is_some_and(|p| p.run == token) { map.remove(&id) } else { None }
+            let mut processes = state.0.lock().unwrap();
+            processes.retire(&id, &token)
         };
-        if let Some(mut proc) = own {
-            let _ = proc.child.kill();
-            let code = proc.child.wait().ok().and_then(|s| s.code());
+        if let Some((proc, leaving)) = own {
+            let code = reap(&app, &id, proc, &leaving, Duration::ZERO);
             let root = scope.lock().unwrap().root.clone();
             emit_stream(&app, &id, &token, root.as_deref(), json!({"method":"chiispace/exit", "params":{"code":code,"error":errors.lock().unwrap().clone()}}));
         }
@@ -366,8 +416,8 @@ pub async fn codex_stream_request(app: AppHandle, id: String, run: String, metho
         let (tx, rx) = mpsc::channel();
         let state = app.state::<CodexStreams>();
         let pending = {
-            let mut map = state.0.lock().unwrap();
-            let proc = current(&mut map, &id, &run)?;
+            let mut processes = state.0.lock().unwrap();
+            let proc = current(&mut processes.running, &id, &run)?;
             if method != "thread/resume" {
                 if let Some(t) = params.get("threadId").and_then(Value::as_str) {
                     if !proc.scope.lock().unwrap().can_target(&method, t) {
@@ -386,8 +436,8 @@ pub async fn codex_stream_request(app: AppHandle, id: String, run: String, metho
         pending.lock().unwrap().remove(&key);
         let value = result??;
         if method == "initialize" {
-            let mut map = state.0.lock().unwrap();
-            write(current(&mut map, &id, &run)?, &json!({"method":"initialized"}))?;
+            let mut processes = state.0.lock().unwrap();
+            write(current(&mut processes.running, &id, &run)?, &json!({"method":"initialized"}))?;
         }
         Ok(value)
     }).await.map_err(|e| e.to_string())?
@@ -396,8 +446,8 @@ pub async fn codex_stream_request(app: AppHandle, id: String, run: String, metho
 #[tauri::command]
 pub fn codex_stream_answer(app: AppHandle, id: String, run: String, request_id: Value, thread_id: String, result: Option<Value>, error: Option<String>) -> Result<(), String> {
     let streams = app.state::<CodexStreams>();
-    let mut map = streams.0.lock().unwrap();
-    let proc = current(&mut map, &id, &run)?;
+    let mut processes = streams.0.lock().unwrap();
+    let proc = current(&mut processes.running, &id, &run)?;
     let msg = match (&result, error) {
         (Some(value), None) => json!({"id":request_id,"result":value}),
         (None, Some(error)) => json!({"id":request_id,"error":{"code":-32601,"message":error}}),
@@ -406,34 +456,41 @@ pub fn codex_stream_answer(app: AppHandle, id: String, run: String, request_id: 
     proc.scope.lock().unwrap().take_answer(&request_id, &thread_id, result.as_ref())?;
     if let Err(error) = write(proc, &msg) {
         // 줄의 일부가 먼저 들어갔을 수 있어 같은 통로로 답을 다시 보내면 안 된다.
-        drop(map);
-        codex_stream_stop(streams, id.clone(), run.clone());
+        drop(processes);
+        stop(&app, &id, &run);
         emit_stream(&app, &id, &run, None, json!({"method":"chiispace/exit", "params":{"error":error}}));
         return Err(error);
     }
     Ok(())
 }
 
+fn reap(app: &AppHandle, id: &str, proc: Proc, leaving: &Leaving, grace: Duration) -> Option<i32> {
+    let Proc { stdin, mut child, pending, job, .. } = proc;
+    drop(stdin);
+    for (_, request) in pending.lock().unwrap().drain() { let _ = request.sender.send(Err("Codex 연결이 종료됐다".into())); }
+    let result = job.shutdown(&mut child, grace).map_err(|e| format!("이전 Codex 연결의 종료를 확인하지 못했다: {e}"));
+    let code = child.try_wait().ok().flatten().and_then(|s| s.code());
+    drop(job);
+    if result.is_ok() { app.state::<CodexStreams>().0.lock().unwrap().leaving.remove(id); }
+    leaving.finish(result);
+    code
+}
+
+fn stop(app: &AppHandle, id: &str, run: &str) -> Option<Arc<Leaving>> {
+    let state = app.state::<CodexStreams>();
+    let mut processes = state.0.lock().unwrap();
+    let Some((proc, leaving)) = processes.retire(id, run) else { return processes.leaving.get(id).cloned(); };
+    let (app, id, completion) = (app.clone(), id.to_owned(), leaving.clone());
+    std::thread::spawn(move || { reap(&app, &id, proc, &completion, Duration::from_secs(3)); });
+    Some(leaving)
+}
+
 #[tauri::command]
-pub fn codex_stream_stop(streams: State<CodexStreams>, id: String, run: String) {
-    let own = {
-        let mut map = streams.0.lock().unwrap();
-        if map.get(&id).is_some_and(|p| p.run == run) { map.remove(&id) } else { None }
-    };
-    if let Some(Proc { stdin, mut child, pending, _job, .. }) = own {
-        let leaving = Arc::new(Leaving::default());
-        streams.1.lock().unwrap().insert(id, leaving.clone());
-        drop(stdin);
-        for (_, request) in pending.lock().unwrap().drain() { let _ = request.sender.send(Err("Codex 칸이 닫혔다".into())); }
-        std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) { std::thread::sleep(Duration::from_millis(50)); }
-            let _ = child.kill();
-            let _ = child.wait();
-            drop(_job);
-            leaving.done();
-        });
+pub async fn codex_stream_stop(app: AppHandle, id: String, run: String) -> Result<(), String> {
+    if let Some(leaving) = stop(&app, &id, &run) {
+        tauri::async_runtime::spawn_blocking(move || leaving.wait(Duration::from_secs(5))).await.map_err(|e| e.to_string())??;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -449,12 +506,12 @@ mod tests {
         let leaving = Arc::new(Leaving::default());
         let signal = leaving.clone();
         let started = Instant::now();
-        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(150)); signal.done(); });
-        leaving.wait(Duration::from_secs(5));
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(150)); signal.finish(Ok(())); });
+        assert!(leaving.wait(Duration::from_secs(5)).is_ok());
         assert!(started.elapsed() >= Duration::from_millis(150) && started.elapsed() < Duration::from_secs(2));
         let stuck = Leaving::default();
         let started = Instant::now();
-        stuck.wait(Duration::from_millis(100));
+        assert!(stuck.wait(Duration::from_millis(100)).is_err());
         assert!(started.elapsed() >= Duration::from_millis(100));
     }
     #[test]

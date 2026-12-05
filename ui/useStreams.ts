@@ -69,6 +69,14 @@ export function useStreams(booted: boolean, tabs: Tab[], stat: Record<string, Pa
     setEpoch((e) => ({ ...e, [id]: (e[id] ?? 0) + 1 }));
   }, []);
 
+  const newCodexThread = useCallback((id: string, model?: string) => {
+    if (streamsNow.current[id]?.agent !== "codex") return;
+    setStreams((s) => (s[id]?.agent === "codex"
+      ? { ...s, [id]: { agent: "codex", cwd: s[id].cwd, session: "", model } }
+      : s));
+    setEpoch((e) => ({ ...e, [id]: (e[id] ?? 0) + 1 }));
+  }, []);
+
   /** 켤 때 터미널 칸에서 옮겨 온 Claude 칸을 얹는다. */
   const adopt = useCallback((moved: Record<string, StreamChat>) => {
     if (Object.keys(moved).length) setStreams((st) => ({ ...st, ...moved }));
@@ -145,6 +153,6 @@ export function useStreams(booted: boolean, tabs: Tab[], stat: Record<string, Pa
 
   return {
     streams, streamBusy, keepTerm, setKeepTerm, paneView, epoch, switching, switchError,
-    open, adopt, resume, onSession, onBusy, onCodexChange, toTerminal, toStream,
+    open, adopt, resume, newCodexThread, onSession, onBusy, onCodexChange, toTerminal, toStream,
   };
 }

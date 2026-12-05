@@ -504,6 +504,7 @@ export default function App() {
                         }
                         onFolder={changeFolder}
                         onResume={streams.resume}
+                        onCodexNew={streams.newCodexThread}
                         onTerminal={openTerminal}
                         onTermTitle={onTitle}
                         onStreamTitle={onStreamTitle}
