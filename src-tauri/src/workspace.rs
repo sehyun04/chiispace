@@ -185,21 +185,80 @@ pub(crate) fn state_file(app: &AppHandle) -> Option<std::path::PathBuf> {
 #[tauri::command]
 pub fn state_save(app: AppHandle, json: String) {
     if let Some(p) = state_file(&app) {
-        let _ = write_whole(&p, json.as_bytes());
+        save_session(&p, &json, &LAST_SAVED);
     }
+}
+
+/// 마지막으로 쓴 세션. 웹뷰는 칸 폴링을 따라 바뀐 것이 없어도 1초에 한 번꼴로 저장을 부른다. 그때마다 다시 쓰면 디스크에
+/// 다 내려가지 않은 판이 늘 하나 떠 있어, 전원이 나가는 순간 파일이 깨질 틈이 늘 열려 있다(12월 6일 노트북이 절전 중 꺼진 뒤
+/// 세션이 통째로 날아갔다). 쓰는 동안 잠금을 쥔다 — 두 저장이 겹치면 같은 `.saving` 에 섞여 쓴다.
+static LAST_SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// 세션 백업을 새로 뜨는 간격. 세션 파일이 어떻게든 깨지면 많아야 이만큼 전의 배치로 켜진다.
+const BACKUP_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn beside(p: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = p.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    p.with_file_name(name)
+}
+
+fn save_session(p: &std::path::Path, json: &str, last: &std::sync::Mutex<Option<String>>) {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref() == Some(json) {
+        return;
+    }
+    if write_whole(p, json.as_bytes()).is_err() {
+        return;
+    }
+    *last = Some(json.to_string());
+    let bak = beside(p, ".bak");
+    let age = std::fs::metadata(&bak).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    if age.map_or(true, |a| a >= BACKUP_EVERY) {
+        let _ = write_whole(&bak, json.as_bytes());
+    }
+}
+
+fn is_session(s: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| v.is_object())
+}
+
+/// 깨진 세션 파일(전원이 나가 비거나 0 으로 채워진 것)은 옆에 치워 두고 백업을 읽는다. 깨진 것을 그대로 넘기면 웹뷰는
+/// 기본 배치로 켜고, 그 첫 저장이 깨진 파일을 덮어 무엇이 있었는지 볼 길도 없어진다.
+/// 세션 파일도 백업도 아예 없을 때만 `None` 과 함께 거기 없었다고 알린다(옛 이름 자리를 읽어도 되는 때).
+fn load_session(p: &std::path::Path) -> (Option<String>, bool) {
+    let bak = beside(p, ".bak");
+    let existed = p.exists() || bak.exists();
+    if let Ok(bytes) = std::fs::read(p) {
+        match String::from_utf8(bytes) {
+            Ok(s) if is_session(&s) => return (Some(s), true),
+            _ => {
+                let when = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let _ = std::fs::rename(p, beside(p, &format!(".broken-{when}")));
+            }
+        }
+    }
+    (std::fs::read_to_string(&bak).ok().filter(|s| is_session(s)), existed)
 }
 
 /// 옆 파일에 다 쓴 뒤 이름을 바꿔 통째로 갈아 끼운다. 그대로 덮어쓰면 쓰는 도중에 읽는 쪽(켤 때의 앱·검증)이 빈 파일이나
 /// 반쪽을 보고, 그 사이 앱이 꺼지면 탭·짝지은 기기가 통째로 사라진다. 이름 바꾸기가 막히면(백신이 잠깐 쥐는 등) 그대로 덮어쓴다.
+/// 이름을 바꾸기 전에 내용을 디스크까지 내린다 — 안 내리면 전원이 나갈 때 NTFS 가 이름 바꾸기만 살리고 내용은 비운 채 남긴다.
 pub(crate) fn write_whole(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".saving");
-    let tmp = path.with_file_name(name);
-    if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+    fn synced(p: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(p)?;
+        f.write_all(data)?;
+        f.sync_all()
+    }
+    let tmp = beside(path, ".saving");
+    if synced(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_ok() {
         return Ok(());
     }
     let _ = std::fs::remove_file(&tmp);
-    std::fs::write(path, data)
+    synced(path, data)
 }
 
 /// 이름이 chiispace 가 되기 전에 쓰던 자리.
@@ -222,8 +281,9 @@ fn legacy_state_file(app: &AppHandle) -> Option<std::path::PathBuf> {
 #[tauri::command]
 pub fn state_load(app: AppHandle) -> Option<String> {
     if let Some(p) = state_file(&app) {
-        if let Ok(s) = std::fs::read_to_string(&p) {
-            return Some(s);
+        let (s, existed) = load_session(&p);
+        if s.is_some() || existed {
+            return s;
         }
     }
     std::fs::read_to_string(legacy_state_file(&app)?).ok()
@@ -246,6 +306,58 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&q).unwrap(), "{}");
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names.len(), 2, "옆에 남은 파일: {names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("chiispace-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_session_broken_by_power_loss_is_set_aside_and_the_backup_opens() {
+        let dir = scratch("broken-session");
+        let p = dir.join("session.json");
+        // 전원이 나간 뒤 NTFS 가 남기는 모양 — 길이는 그대로, 내용은 0
+        std::fs::write(&p, vec![0u8; 480]).unwrap();
+        std::fs::write(dir.join("session.json.bak"), "{\"tabs\":[]}").unwrap();
+        let (s, existed) = super::load_session(&p);
+        assert_eq!(s.as_deref(), Some("{\"tabs\":[]}"));
+        assert!(existed);
+        assert!(!p.exists(), "깨진 파일이 제자리에 남으면 첫 저장이 덮는다");
+        let aside = std::fs::read_dir(&dir).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("session.json.broken-")).count();
+        assert_eq!(aside, 1);
+
+        // 백업도 없으면 빈 채로 켜되, 옛 이름 자리로 넘어가지 않게 있었다고 알린다
+        std::fs::write(&p, "").unwrap();
+        std::fs::remove_file(dir.join("session.json.bak")).unwrap();
+        assert_eq!(super::load_session(&p), (None, true));
+        // 처음 켜는 PC
+        let fresh = dir.join("none").join("session.json");
+        assert_eq!(super::load_session(&fresh), (None, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_same_session_is_not_written_again_and_the_backup_lags() {
+        let dir = scratch("save-session");
+        let p = dir.join("session.json");
+        let bak = dir.join("session.json.bak");
+        let last = std::sync::Mutex::new(None);
+        super::save_session(&p, "{\"n\":1}", &last);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"n\":1}");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "{\"n\":1}");
+        // 같은 내용이면 파일에 손대지 않는다 — 바깥에서 바꿔 둔 것이 그대로 남는다
+        std::fs::write(&p, "{\"outside\":true}").unwrap();
+        super::save_session(&p, "{\"n\":1}", &last);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"outside\":true}");
+        // 바뀌면 쓰고, 백업은 10분이 지나기 전엔 앞의 것 그대로
+        super::save_session(&p, "{\"n\":2}", &last);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"n\":2}");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "{\"n\":1}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
