@@ -5,10 +5,10 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { autoFolder, cloneWanted, receiverNotes, sizeLabel, type FolderGuess, type MoveOffer as Offer } from "./session-move";
+import { autoFolder, cloneWanted, receiverNotes, sizeLabel, type FolderGuess, type MoveAgent, type MoveOffer as Offer } from "./session-move";
 import "./remote.css";
 
-export type MovedIn = { session: string; cwd: string; title: string; slug: string };
+export type MovedIn = { agent: MoveAgent; session: string; cwd: string; title: string; slug: string };
 
 export function MoveOffer({ known, onOpen }: {
   /** 이 PC 의 앱이 아는 폴더(탭·칸). 같은 레포를 이 안에서 찾는다. */
@@ -103,7 +103,7 @@ function OfferDialog({ offer, known, onOpen, onDone, onAuto }: {
     setErr(null);
     try {
       const r = await invoke<{ session: string; cwd: string }>("session_move_answer", { offer: offer.offer, cwd: path });
-      onOpen({ session: r.session, cwd: r.cwd, title: offer.title, slug: offer.slug });
+      onOpen({ agent: offer.agent ?? "claude", session: r.session, cwd: r.cwd, title: offer.title, slug: offer.slug });
       const name = path.split(/[\\/]/).filter(Boolean).pop();
       if (auto) onAuto(`${offer.from} 에서 "${offer.title || "이름 없는 대화"}" 대화가 이사 왔다 — ${cloned ? `레포를 ${path} 에 새로 받아 이어 쓴다` : `${name} 에서 이어 쓴다`}`);
       onDone();

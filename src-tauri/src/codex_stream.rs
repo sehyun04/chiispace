@@ -138,6 +138,17 @@ pub(crate) fn phone_connection(app: &AppHandle, id: &str, session: &str) -> Opti
     (scope.root.as_deref() == Some(session)).then(|| (proc.run.clone(), scope.questions.len()))
 }
 
+pub(crate) fn move_children(app: &AppHandle, pane: &str, run: &str, session: &str) -> Result<Vec<String>, String> {
+    let streams = app.state::<CodexStreams>();
+    let mut processes = streams.0.lock().unwrap();
+    let proc = current(&mut processes.running, pane, run)?;
+    let scope = proc.scope.lock().unwrap();
+    if scope.root.as_deref() != Some(session) || !scope.questions.is_empty() {
+        return Err("현재 Codex 대화가 바뀌었거나 답을 기다리고 있어".into());
+    }
+    Ok(scope.readable.keys().cloned().collect())
+}
+
 fn write(proc: &mut Proc, value: &Value) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     bytes.push(b'\n');

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -9,8 +9,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { watchUserFiles } from "./user-files.mjs";
 import { edge, phoneBrowser } from "./phone-browser.mjs";
+import { codexResponse } from "./fixtures/remote-codex-responses.mjs";
 import { Link, pair, socketUrl } from "../ui/phone-link.ts";
 import { b64u, commitOf, newKey, open, random, sasOf, seal, sessionKeys, unb64u } from "../ui/phone-crypto.ts";
 import { askBeforeSend, autoFolder, cloneWanted, dropMove, moveFailure, moveLock, moveOffer, pcNote, pcState, receiverNotes, roomOf, senderNotes, setMovable, sizeLabel } from "../ui/session-move.ts";
@@ -19,6 +21,7 @@ test("이사 꾸러미와 두 PC 화면의 안내", () => {
   const git = { origin: "github.com/a/b", branch: "main", head: "abcdef1234", dirty: 2 };
   const pack = { session: "s", cwd: "C:/x", git, files: [{ rel: "s.jsonl", gz: "x" }], bytes: 2048 };
   assert.deepEqual(moveOffer(pack, { title: "t", slug: "usagi" }), { v: 1, agent: "claude", session: "s", cwd: "C:/x", git, files: pack.files, title: "t", slug: "usagi", name: "" });
+  assert.equal(moveOffer({ ...pack, agent: "codex" }, {}).agent, "codex");
   assert.equal(sizeLabel(2048), "2KB");
   assert.equal(sizeLabel(10), "1KB");
   assert.equal(sizeLabel(3 * 1024 * 1024), "3.0MB");
@@ -100,7 +103,7 @@ test("끌어 놓는 이사 — 막는 까닭, 묻지 않고 보내기·받기", 
   assert.equal(pcNote({ dragging: false, movable: false, lock: null, over: false, state: "forgot" }).lock, true);
   assert.deepEqual(note({ state: "wait" }), { text: "여기에 놓는다", lock: false });
   assert.deepEqual(["open", "pc-offline", "forgot", "connecting", "retrying", undefined].map(pcState), ["on", "off", "forgot", "wait", "wait", "wait"]);
-  assert.deepEqual(note({ movable: false }), { text: "Claude 대화창 칸만 옮긴다", lock: true });
+  assert.deepEqual(note({ movable: false }), { text: "대화창 칸을 놓으면 옮길 수 있다", lock: true });
   assert.deepEqual(note({ lock: "일하는 중 — 답이 끝난 뒤에 옮긴다" }), { text: "일하는 중 — 답이 끝난 뒤에 옮긴다", lock: true });
   assert.deepEqual(note({}), { text: "여기에 놓는다", lock: false });
   assert.deepEqual(note({ over: true }), { text: "놓으면 옮기고 이 칸은 닫는다", lock: false });
@@ -108,6 +111,7 @@ test("끌어 놓는 이사 — 막는 까닭, 묻지 않고 보내기·받기", 
 
 const exe = process.env.CHIISPACE_TEST_EXE;
 const claude = process.env.CHIISPACE_TEST_REAL_CLAUDE;
+const codex = process.env.CHIISPACE_TEST_REAL_CODEX;
 const relayDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "relay");
 const wrangler = path.join(relayDir, "node_modules", ".bin", "wrangler.cmd");
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -291,6 +295,9 @@ test("세션이사 — PC 로 짝짓기, 받는 PC 에서 묻고 받기·묻지 
   let latest = {};
   const commands = [];
   const sse = (res, type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+  const codexHome = path.join(root, "codex-state");
+  mkdirSync(codexHome);
+  let continued = false;
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -299,6 +306,12 @@ test("세션이사 — PC 로 짝짓기, 받는 PC 에서 묻고 받기·묻지 
         res.setHeader("Access-Control-Allow-Origin", "*");
         latest = JSON.parse(body);
         return res.end(JSON.stringify(commands.splice(0)));
+      }
+      if (req.url === "/v1/responses") {
+        const request = JSON.parse(body);
+        const input = JSON.stringify(request.input);
+        continued ||= input.includes("PHONE_CODEX_CONTINUE") && input.includes("PHONE_CODEX_SUB");
+        return void codexResponse(res, request, project, []).catch(e => res.destroy(e));
       }
       if (req.method !== "POST") return res.writeHead(200).end();
       if (req.url.includes("count_tokens")) return res.writeHead(200, { "content-type": "application/json" }).end('{"input_tokens":1}');
@@ -320,14 +333,21 @@ test("세션이사 — PC 로 짝짓기, 받는 PC 에서 묻고 받기·묻지 
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const apiBase = "http://127.0.0.1:" + server.address().port;
-  const env = { ...process.env, CHIISPACE_STATE: state, CLAUDE_CONFIG_DIR: home };
+  const env = { ...process.env, CHIISPACE_STATE: state, CLAUDE_CONFIG_DIR: home, CODEX_HOME: codexHome };
   for (const key of Object.keys(env)) {
     if (key.startsWith("CHIISPACE_AUTO") || key.startsWith("CHIISPACE_PROBE") || key === "CHIISPACE_ROOT" || key === "CHIISPACE_PROXY" || /API_KEY|AUTH_TOKEN|CLAUDE_CODE_USE_|ENABLE_TOOL_SEARCH|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT/.test(key)) delete env[key];
   }
   Object.assign(env, { ANTHROPIC_API_KEY: "chiispace-fixture-key", ANTHROPIC_BASE_URL: apiBase, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
   Object.assign(env, { CHIISPACE_MOVE_HOME: moveHome, CHIISPACE_MOVE_GIT_BASE: gitBase });
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path");
-  env[pathKey] = path.dirname(claude) + ";" + env[pathKey];
+  env[pathKey] = [path.dirname(claude), ...(codex ? [path.dirname(codex)] : []), env[pathKey]].join(";");
+  const codexConfig = (cwd, sandbox, approval) => [
+    'model = "gpt-5.4"', 'model_provider = "local_test"', 'check_for_update_on_startup = false',
+    `sandbox_mode = "${sandbox}"`, `approval_policy = "${approval}"`, '[features]', 'multi_agent = true',
+    '[model_providers.local_test]', 'name = "Local move fixture"', `base_url = "${apiBase}/v1"`,
+    'wire_api = "responses"', 'requires_openai_auth = false', `[projects.${JSON.stringify(cwd)}]`, 'trust_level = "trusted"', '',
+  ].join("\n");
+  writeFileSync(path.join(codexHome, "config.toml"), codexConfig(project, "read-only", "on-request"));
   env.CHIISPACE_PROBE_MS = "500";
   env.CHIISPACE_PROBE = `(() => { let pending = false;
   setInterval(async () => {
@@ -376,11 +396,16 @@ test("세션이사 — PC 로 짝짓기, 받는 PC 에서 묻고 받기·묻지 
           id: s.dataset.pane,
           title: s.querySelector('.pane-head .title')?.textContent ?? null,
           bubbles: texts(s, '.chat-over .msg:not(.mine):not(.live) .bubble'),
+          approval: s.querySelector('select[aria-label="Codex 승인"]')?.value,
+          disabled: s.querySelector('.composer textarea')?.disabled,
+          errors: texts(s, '[role="alert"]'),
         })),
       };
       const r = await fetch(${JSON.stringify(apiBase + probe)}, { method: 'POST', body: JSON.stringify({ dom }) });
       for (const c of await r.json()) {
-        const scope = ({ side, remote: panel, offer, over })[c.in ?? 'over'];
+        const targetOver = c.pane ? document.querySelector('[data-pane="' + c.pane + '"] .chat-over') : over;
+        const scope = ({ side, remote: panel, offer, over: targetOver })[c.in ?? 'over'];
+        const input = targetOver?.querySelector('.composer textarea');
         if (c.click) scope?.querySelector(c.click)?.click();
         if (c.down) scope?.querySelector(c.down)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
         if (c.button) [...(scope?.querySelectorAll('button') ?? [])].find(b => b.textContent.trim() === c.button)?.click();
@@ -671,6 +696,56 @@ test("세션이사 — PC 로 짝짓기, 받는 PC 에서 묻고 받기·묻지 
     assert.equal(host.st.offers[1].session, S4);
     assert.equal(host.st.offers[1].title, "자동 시험");
     assert.ok(await until(() => !dom().pcs?.dragging && !dom().panes?.some((p) => p.id === autoPane), 100), "받은 뒤에 끌어 보낸 칸이 안 닫힘: " + seen());
+
+    if (codex) {
+      const sourceHome = path.join(root, "codex-from"), sourceCwd = path.join(root, "sender-project");
+      mkdirSync(sourceHome); mkdirSync(sourceCwd);
+      writeFileSync(path.join(sourceHome, "config.toml"), codexConfig(sourceCwd, "danger-full-access", "never"));
+      const generate = promisify(execFile)(codex, ["exec", "--json", "--skip-git-repo-check", "PHONE_CODEX_SUB"], {
+        cwd: sourceCwd, env: { ...env, CODEX_HOME: sourceHome }, windowsHide: true, timeout: 30000,
+      });
+      generate.child.stdin.end();
+      await generate;
+      const logs = readdirSync(path.join(sourceHome, "sessions"), { recursive: true }).filter(p => p.endsWith(".jsonl")).map(rel => {
+        const data = readFileSync(path.join(sourceHome, "sessions", rel), "utf8");
+        return { rel: "sessions/" + rel.replaceAll("\\", "/"), data, meta: JSON.parse(data.split("\n", 1)[0]).payload };
+      });
+      const parent = logs.find(log => log.data.includes("PHONE_CODEX_SUB_ANSWER"));
+      assert.ok(parent, "보낸 Codex 본 대화 파일이 없다");
+      const child = logs.find(log => log.meta.source?.subagent?.thread_spawn?.parent_thread_id === parent.meta.id);
+      assert.ok(child, "보낸 Codex 서브에이전트 파일이 없다");
+      const codexOffer = { ...offerOf(parent.meta.id, [parent, child].map(log => ({ rel: log.rel, gz: gz(log.data) }))),
+        agent: "codex", cwd: sourceCwd, title: "Codex 이사", git: { origin: "github.com/example/move-fixture", dirty: 0 } };
+      const received = await pc.link.invoke("session_move_offer", codexOffer);
+      assert.equal(received.agent, "codex");
+      assert.equal(received.session, parent.meta.id);
+      assert.ok(same(received.cwd, cwd));
+      const moved = () => dom().panes?.find(p => p.title === "Codex 이사");
+      assert.ok(await until(() => moved()?.disabled === false && moved().bubbles.includes("PHONE_CODEX_SUB_ANSWER"), 150), "받는 폴더에서 Codex 대화를 못 엶: " + seen());
+      assert.equal(moved().approval, "on-request", "보낸 PC의 승인 모드가 따라옴");
+      assert.equal(readFileSync(path.join(codexHome, child.rel), "utf8"), child.data);
+      assert.equal(JSON.parse(readFileSync(path.join(codexHome, parent.rel), "utf8").split("\n", 1)[0]).payload.cwd, sourceCwd);
+      const blocked = assert.rejects(pc.link.invoke("session_move_offer", codexOffer), /같은 Codex 대화가 열려 있어/);
+      assert.ok(await until(() => dom().offer, 100));
+      if (!dom().offer.bad) commands.push({ in: "offer", button: "받기" });
+      await blocked;
+      assert.ok(await until(() => dom().offer?.bad, 50));
+      commands.push({ in: "offer", button: "거절" });
+      assert.ok(await until(() => dom().offer === null, 50));
+      commands.push({ pane: moved().id, send: "PHONE_CODEX_CONTINUE" });
+      assert.ok(await until(() => continued && moved()?.bubbles.includes("PHONE_CODEX_CONTINUE_ANSWER") && moved().disabled === false, 150), "같은 문맥으로 Codex 대화를 이어 쓰지 못함: " + seen());
+      commands.push({ drag: `[data-pane="${moved().id}"] .pane-head` });
+      assert.ok(await until(() => dom().pcs?.dragging && dom().pcs.on, 100), "Codex 칸을 놓을 수 없다: " + seen());
+      commands.push({ drop: true });
+      assert.ok(await until(() => host.st.offers.length === 3, 150), "Codex 이사 꾸러미를 보내지 못함: " + seen());
+      const sent = host.st.offers[2];
+      assert.equal(sent.agent, "codex");
+      assert.equal(sent.session, parent.meta.id);
+      assert.ok(unpack(sent.files.find(file => file.rel === parent.rel)).includes("PHONE_CODEX_CONTINUE"));
+      assert.equal(unpack(sent.files.find(file => file.rel === child.rel)), child.data);
+      assert.ok(await until(() => !moved(), 100), "받았다는 답 뒤에 Codex 칸이 안 닫힘");
+      console.log("Codex 대화·서브에이전트 파일을 받는 폴더에서 이어 쓰고 다시 보내기 확인");
+    }
 
     // 9. 기기 묶음. 폰은 붙은 PC 에서 묶인 PC 와, 그 PC 가 이 PC 에 준 열쇠로 만든 소개장을 받는다(비밀키는 폰이 만든다).
     const hmac = (key, roomId, dev, pub, name) => createHmac("sha256", Buffer.from(key, "hex")).update(`chiispace-invite\n${roomId}\n${dev}\n${pub}\n${name}`).digest();

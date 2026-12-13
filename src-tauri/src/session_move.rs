@@ -1,4 +1,4 @@
-//! 다른 PC 로 대화 이사 — 한 PC 의 Claude 대화창 칸을 다른 PC 의 chiispace 로 옮겨 그 PC 에서 이어 쓴다.
+//! 다른 PC 로 대화 이사 — Claude·Codex 대화창 칸을 다른 PC 에서 이어 쓴다.
 //!
 //! - 옮기는 것은 대화 파일(`<id>.jsonl`)과 그 옆 폴더(`<id>/`, 서브에이전트 대화)뿐이다. 인증·설정은 옮기지 않는다.
 //!   claude 는 `--resume <id>` 에 모든 프로젝트 폴더에서 그 id 를 찾아 이어 열고, 이어 쓴 줄에는 새 폴더를 적는다
@@ -10,7 +10,7 @@
 //! - 같은 대화를 두 PC 에서 이어 쓰면 둘로 갈라져 합칠 수 없다. 보낸 쪽은 받았다는 답을 받은 뒤에 칸을 닫는다.
 //!   받는 쪽은 이 PC 에 이미 있는 같은 대화보다 짧은 것으로 덮지 않는다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +23,8 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
+
+use crate::codex_move;
 
 /// 받는 PC 에서 사람이 답하기를 기다리는 시간. 넘기면 보낸 쪽에 거절로 돌려준다.
 const WAIT: Duration = Duration::from_secs(300);
@@ -52,6 +54,7 @@ pub struct PackFile {
 
 #[derive(Serialize)]
 pub struct Pack {
+    agent: Agent,
     session: String,
     cwd: String,
     git: Git,
@@ -59,9 +62,16 @@ pub struct Pack {
     bytes: u64,
 }
 
-fn uuid_shaped(s: &str) -> bool {
+pub(crate) fn uuid_shaped(s: &str) -> bool {
     s.len() == 36 && s.chars().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
 }
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Agent { Claude, Codex }
+
+#[derive(Deserialize)]
+pub struct CodexSource { pane: String, run: String }
 
 /// 꾸러미 안의 파일 자리. 대화 파일 하나와 그 옆 폴더 안만 받는다 — 경로 조각으로 다른 곳에 쓰지 못하게.
 fn safe_rel(rel: &str, session: &str) -> bool {
@@ -146,21 +156,23 @@ fn ungz(b64: &str, budget: u64) -> Result<Vec<u8>, String> {
 
 /// 보낼 꾸러미. 그 칸의 대화 파일과 옆 폴더, 칸 폴더의 git 상태.
 #[tauri::command]
-pub fn session_move_pack(app: AppHandle, root: String, id: String) -> Result<Pack, String> {
+pub async fn session_move_pack(app: AppHandle, root: String, id: String, codex: Option<CodexSource>) -> Result<Pack, String> {
+    tauri::async_runtime::spawn_blocking(move || pack(&app, root, id, codex)).await.map_err(|e| e.to_string())?
+}
+
+fn pack(app: &AppHandle, root: String, id: String, codex: Option<CodexSource>) -> Result<Pack, String> {
     if !uuid_shaped(&id) {
         return Err("대화 id 모양이 아니다".into());
     }
-    let file = crate::claude_files::session_file(&app, &root, &id).ok_or("옮길 대화가 아직 없다 — 한 마디라도 주고받은 뒤에 옮긴다")?;
     let mut files = Vec::new();
     let mut bytes = 0u64;
     let mut add = |path: &Path, rel: String| -> Result<(), String> {
-        if !safe_rel(&rel, &id) {
-            return Ok(());
-        }
         if files.len() >= MAX_FILES {
             return Err("대화에 딸린 파일이 너무 많다".into());
         }
-        let data = std::fs::read(path).map_err(|e| format!("대화 파일을 못 읽었다 — {e}"))?;
+        let mut data = Vec::new();
+        std::fs::File::open(path).and_then(|f| f.take(MAX_BYTES - bytes + 1).read_to_end(&mut data))
+            .map_err(|e| format!("대화 파일을 못 읽었다 — {e}"))?;
         bytes += data.len() as u64;
         if bytes > MAX_BYTES {
             return Err("대화가 너무 크다".into());
@@ -168,6 +180,12 @@ pub fn session_move_pack(app: AppHandle, root: String, id: String) -> Result<Pac
         files.push(PackFile { rel, gz: gz(&data)? });
         Ok(())
     };
+    if let Some(source) = codex {
+        let children = crate::codex_stream::move_children(app, &source.pane, &source.run, &id)?;
+        for (path, rel) in codex_move::files(&codex_move::home()?, &id, &children)? { add(&path, rel)?; }
+        return Ok(Pack { agent: Agent::Codex, session: id, cwd: root.clone(), git: git_info(Path::new(&root)), files, bytes });
+    }
+    let file = crate::claude_files::session_file(app, &root, &id).ok_or("옮길 대화가 아직 없다 — 한 마디라도 주고받은 뒤에 옮긴다")?;
     add(&file, format!("{id}.jsonl"))?;
     // 서브에이전트 대화 등 대화 옆 폴더. 링크는 따라가지 않는다.
     let side = file.with_extension("");
@@ -180,12 +198,12 @@ pub fn session_move_pack(app: AppHandle, root: String, id: String) -> Result<Pac
             let sub = format!("{rel}/{name}");
             if kind.is_dir() && depth < 4 {
                 stack.push((e.path(), sub, depth + 1));
-            } else if kind.is_file() {
+            } else if kind.is_file() && safe_rel(&sub, &id) {
                 add(&e.path(), sub)?;
             }
         }
     }
-    Ok(Pack { session: id, cwd: root.clone(), git: git_info(Path::new(&root)), files, bytes })
+    Ok(Pack { agent: Agent::Claude, session: id, cwd: root.clone(), git: git_info(Path::new(&root)), files, bytes })
 }
 
 /// 받은 대화가 이 PC 에 이미 있는 같은 대화와 어떤 사이인가. 대화 파일은 줄을 덧붙이기만 한다.
@@ -214,7 +232,9 @@ pub fn relation(here: Option<&[u8]>, incoming: &[u8]) -> Relation {
 }
 
 struct Offer {
+    agent: Agent,
     session: String,
+    relation: Relation,
     git: Git,
     files: Vec<(String, Vec<u8>)>,
     reply: mpsc::Sender<Result<Value, String>>,
@@ -227,9 +247,9 @@ pub struct Moves(Mutex<HashMap<u64, Offer>>);
 /// 사람이 답할 때까지 기다린다. 받으면 연 대화 id·폴더를, 거절·시간 넘김이면 까닭을 보낸 쪽에 돌려준다.
 pub fn offer(app: &AppHandle, from: &str, args: &Value) -> Result<Value, String> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    if args["v"].as_u64() != Some(1) || s("agent") != "claude" {
-        return Err("이 판의 chiispace 가 모르는 이사 꾸러미다 — 두 PC 의 판을 맞춰 줘".into());
-    }
+    let unsupported = "이 판의 chiispace 가 모르는 이사 꾸러미다 — 두 PC 의 판을 맞춰 줘";
+    if args["v"].as_u64() != Some(1) { return Err(unsupported.into()); }
+    let agent: Agent = serde_json::from_value(args["agent"].clone()).map_err(|_| unsupported)?;
     let session = s("session");
     if !uuid_shaped(&session) {
         return Err("대화 id 모양이 아니다".into());
@@ -239,20 +259,30 @@ pub fn offer(app: &AppHandle, from: &str, args: &Value) -> Result<Value, String>
         return Err("꾸러미 파일 수가 맞지 않는다".into());
     }
     let mut files = Vec::new();
+    let mut seen = HashSet::new();
     let mut left = MAX_BYTES;
     for f in list {
         let rel = f["rel"].as_str().unwrap_or("");
-        if !safe_rel(rel, &session) {
+        let safe = match agent { Agent::Claude => safe_rel(rel, &session), Agent::Codex => codex_move::safe_rel(rel) };
+        if !safe || !seen.insert(rel) {
             return Err(format!("받을 수 없는 파일 자리다: {rel}"));
         }
         let data = ungz(f["gz"].as_str().unwrap_or(""), left)?;
         left -= data.len() as u64;
         files.push((rel.to_string(), data));
     }
-    let main = format!("{session}.jsonl");
-    let incoming = files.iter().find(|(r, _)| *r == main).map(|(_, d)| d.clone()).ok_or("꾸러미에 대화 파일이 없다")?;
-    let here = crate::claude_files::session_file(app, "", &session).and_then(|p| std::fs::read(p).ok());
-    let rel = relation(here.as_deref(), &incoming);
+    let rel = match agent {
+        Agent::Claude => {
+            let main = format!("{session}.jsonl");
+            let incoming = files.iter().find(|(r, _)| *r == main).ok_or("꾸러미에 대화 파일이 없다")?;
+            let here = crate::claude_files::session_file(app, "", &session).and_then(|p| std::fs::read(p).ok());
+            relation(here.as_deref(), &incoming.1)
+        }
+        Agent::Codex => {
+            codex_move::validate(&files, &session)?;
+            codex_move::inspect_relation(&codex_move::home()?, &session, &files, MAX_BYTES)?
+        }
+    };
     let git: Git = serde_json::from_value(args["git"].clone()).unwrap_or_default();
     let clip = |k: &str, n: usize| s(k).chars().filter(|c| !c.is_control()).take(n).collect::<String>();
     let cwd = clip("cwd", 400);
@@ -266,16 +296,16 @@ pub fn offer(app: &AppHandle, from: &str, args: &Value) -> Result<Value, String>
         if map.len() >= 4 {
             return Err("받는 PC 에 답하지 않은 이사가 쌓여 있다".into());
         }
-        map.insert(id, Offer { session: session.clone(), git: git.clone(), files, reply });
+        map.insert(id, Offer { agent, session: session.clone(), relation: rel, git: git.clone(), files, reply });
     }
     let folder = cwd.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or("").to_string();
     let shown = app.emit_to(
         "main",
         "remote:move-offer",
         json!({
-            "offer": id, "from": from, "session": session, "cwd": cwd, "folder": folder,
+            "offer": id, "from": from, "agent": agent, "session": session, "cwd": cwd, "folder": folder,
             "title": clip("title", 80), "slug": clip("slug", 40), "name": clip("name", 40),
-            "git": git, "bytes": incoming.len(), "relation": rel,
+            "git": git, "bytes": MAX_BYTES - left, "relation": rel,
         }),
     );
     let out = shown.map_err(|e| e.to_string()).and_then(|_| wait.recv_timeout(WAIT).unwrap_or_else(|_| Err("받는 PC 에서 5분 안에 답하지 않았다".into())));
@@ -342,12 +372,16 @@ pub fn session_move_answer(app: AppHandle, offer: u64, cwd: Option<String>) -> R
         app.state::<Moves>().0.lock().unwrap().insert(offer, o);
         return Err(msg);
     }
-    match write_files(&app, &o, &cwd) {
+    let result = match o.agent {
+        Agent::Claude => write_files(&app, &o, &cwd),
+        Agent::Codex => codex_move::home().and_then(|home| codex_move::receive(&home, &o.session, &o.files, o.relation, MAX_BYTES)),
+    };
+    match result {
         Ok(rel) => {
             if let Some(origin) = &o.git.origin {
                 crate::remote::remember_folder(&app, origin, &cwd);
             }
-            let out = json!({ "session": o.session, "cwd": cwd, "relation": rel });
+            let out = json!({ "agent": o.agent, "session": o.session, "cwd": cwd, "relation": rel });
             let _ = o.reply.send(Ok(out.clone()));
             Ok(out)
         }

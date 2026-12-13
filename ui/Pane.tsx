@@ -113,6 +113,8 @@ export function Pane(p: PaneProps) {
             chat={!!p.stream}
             toTerminal={p.switching ? "현재 대화를 터미널로 옮기는 중" : p.streamBusy
               ? "일하는 중에는 옮기지 않는다 — 하던 답이 끊긴다"
+              : p.stream?.agent === "codex" && p.stream.imported
+                ? "이 PC에서 한 마디 이어 쓴 뒤 터미널로 옮겨 줘"
               : p.stream?.agent === "codex" && p.stream.settingsPending
                 ? "모델·추론·권한 변경을 적용한 뒤 터미널로 옮겨 줘"
               : p.stream?.agent === "codex" && !p.stream.unstarted && p.stream.session && !isSessionId(p.stream.session)
@@ -167,6 +169,7 @@ export function Pane(p: PaneProps) {
         // Codex 서버는 thread/start 뒤에도 이전 대화를 쥘 수 있어 대화가 바뀔 때 통로도 바꾼다.
         <CodexStreamPane ref={releaseCodex} key={`${p.stream.cwd}#${p.streamEpoch}`} id={id} chat={p.stream as CodexChat}
           slug={slug} name={who}
+          title={p.name || p.autoName} onMoved={p.onClose}
           focused={p.on}
           onTitle={p.onStreamTitle} onBusy={p.onStreamBusy} onChange={p.onCodexChange} onFolder={p.onFolder}
           onAgents={p.onCodexAgents} onDisconnect={p.onCodexDisconnect}

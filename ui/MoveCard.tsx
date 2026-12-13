@@ -15,12 +15,13 @@ async function sendMove(peer: string, offer: unknown, onStatus: (s: LinkStatus) 
 
 type Step = "packing" | "ready" | "sending" | "failed" | "unsure";
 
-export function MoveCard({ peer, auto, cwd, session, title, slug, name, onMoved, onClose }: {
+export function MoveCard({ peer, auto, cwd, session, codex, title, slug, name, onMoved, onClose }: {
   peer: { id: string; name: string };
   /** 칸을 끌어 놓았다. 묻지 않고 보낸다 — 커밋 안 한 변경이 있을 때만 카드에서 한 번 묻는다. */
   auto?: boolean;
   cwd: string;
   session: string;
+  codex?: { pane: string; run: string };
   title?: string;
   slug?: string;
   name?: string;
@@ -35,7 +36,7 @@ export function MoveCard({ peer, auto, cwd, session, title, slug, name, onMoved,
 
   useEffect(() => {
     let live = true;
-    invoke<Pack>("session_move_pack", { root: cwd, id: session }).then(
+    invoke<Pack>("session_move_pack", { root: cwd, id: session, codex }).then(
       (p) => {
         if (!live) return;
         setPack(p);

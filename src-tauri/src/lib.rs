@@ -21,6 +21,7 @@ mod pane_agent;
 mod proxy;
 mod claude_chat;
 mod codex_stream;
+mod codex_move;
 mod codex_switch;
 mod remote;
 mod remote_crypto;

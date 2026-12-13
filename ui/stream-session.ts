@@ -2,7 +2,7 @@ export type CodexSettings = { model?: string; effort?: string; approvalPolicy?: 
 
 export type StreamChat =
   | { agent: "claude"; session: string; cwd: string }
-  | (CodexSettings & { agent: "codex"; session: string; cwd: string; unstarted?: boolean; sandbox?: unknown; settingsPending?: boolean });
+  | (CodexSettings & { agent: "codex"; session: string; cwd: string; unstarted?: boolean; imported?: boolean; sandbox?: unknown; settingsPending?: boolean });
 
 export function codexSettingsPending(selected: CodexSettings, applied: CodexSettings, defaultEffort?: string): boolean {
   return selected.model !== applied.model || (selected.effort ?? defaultEffort) !== (applied.effort ?? defaultEffort)
@@ -64,6 +64,7 @@ export function savedStreams(value: unknown): Record<string, StreamChat> {
     if (c.agent !== "codex" || !/^[a-zA-Z0-9_-]{0,128}$/.test(c.session)) return [];
     return [[id, { agent: "codex", session: c.session, cwd: c.cwd,
       ...(c.unstarted === true ? { unstarted: true } : {}),
+      ...(c.imported === true ? { imported: true } : {}),
       ...(c.settingsPending === true ? { settingsPending: true } : {}),
       ...(typeof c.model === "string" ? { model: c.model } : {}), ...(typeof c.effort === "string" ? { effort: c.effort } : {}),
       ...(c.approvalPolicy !== undefined ? { approvalPolicy: c.approvalPolicy } : {}), ...(c.sandbox !== undefined ? { sandbox: c.sandbox } : {}) }]];

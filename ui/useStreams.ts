@@ -82,13 +82,18 @@ export function useStreams(booted: boolean, tabs: Tab[], stat: Record<string, Pa
     if (Object.keys(moved).length) setStreams((st) => ({ ...st, ...moved }));
   }, []);
 
+  const reopen = useCallback((id: string, chat: StreamChat) => {
+    setStreams((st) => (st[id] ? { ...st, [id]: chat } : st));
+    setEpoch((e) => ({ ...e, [id]: (e[id] ?? 0) + 1 }));
+  }, []);
+
   /** 터미널 없는 칸을 같은 대화의 터미널 칸으로 다시 연다. `/config` 같은 터미널 메뉴가 필요할 때의 길이다.
    *  Codex 터미널이 같은 대화를 이어 열기 전에 대화창이 쓰기 잠금을 놓아야 한다.
    *  되돌린 칸은 다음에 켜도 터미널로 둔다. 어느 명령으로 열지는 부른 쪽(`seed`)이 건다. */
   const toTerminal = useCallback(async (id: string, seed: (id: string, s: Seed) => void, releaseCodex?: () => Promise<void>) => {
     const c = streamsNow.current[id];
     if (!c || streamBusy[id] || pending.current.has(id)) return;
-    if (c.agent === "codex" && c.settingsPending) return;
+    if (c.agent === "codex" && (c.settingsPending || c.imported)) return;
     // 두 통로 모두 폴더 없이 연 대화창은 홈에서 돈다. 터미널도 같은 자리에서 열어야 한다.
     const cwd = c.cwd || ((await invoke<string | null>("home_dir").catch(() => null)) ?? "");
     if (!cwd) return;
@@ -165,6 +170,6 @@ export function useStreams(booted: boolean, tabs: Tab[], stat: Record<string, Pa
 
   return {
     streams, streamBusy, keepTerm, setKeepTerm, paneView, epoch, switching, switchError,
-    open, adopt, resume, newCodexThread, onSession, onBusy, onCodexChange, toTerminal, toStream,
+    open, adopt, reopen, resume, newCodexThread, onSession, onBusy, onCodexChange, toTerminal, toStream,
   };
 }

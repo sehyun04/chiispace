@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ChatPane, type Transport } from "./Chat";
+import { MoveCard, type Peer } from "./MoveCard";
+import { moveLock, setMovable } from "./session-move";
 import { StreamBar, effortLabel, folderLabel, modelLabel } from "./StreamBar";
 import { titleFrom } from "./claude-stream";
 import { agentActive, blockingPrompt, codexItems, hydrateCodexAgent, initialCodex, reduceCodex, resumedCodex, type CodexAgent, type CodexStream, type Data, type Request } from "./codex-stream";
@@ -20,9 +22,11 @@ import type { SubTarget } from "./SubagentView";
 
 type Session = Extract<StreamChat, { agent: "codex" }>;
 type Event = { id: string; run: string; seq: number; message: Data };
-export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, onBusy, onChange, onAgents, onDisconnect, onFolder, onResume, onNew, onTerminal }: {
+const sandboxModes: Record<string, string> = { readOnly: "read-only", workspaceWrite: "workspace-write", dangerFullAccess: "danger-full-access" };
+
+export function CodexStreamPane({ ref, id, chat, slug, name, title, focused, onTitle, onBusy, onChange, onAgents, onDisconnect, onFolder, onResume, onNew, onTerminal, onMoved }: {
   ref: Ref<() => Promise<void>>;
-  id: string; chat: Session; slug?: string; name?: string; focused: boolean;
+  id: string; chat: Session; slug?: string; name?: string; title?: string; focused: boolean;
   onTitle: (id: string, title: string) => void;
   onBusy: (id: string, busy: boolean) => void;
   onChange: (id: string, patch: Partial<Session>) => void;
@@ -35,6 +39,7 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
   onNew: (id: string, model?: string) => void;
   /** 로그인처럼 터미널이 꼭 필요한 일을 새 탭의 터미널에서 돌린다. */
   onTerminal: (cmd: string, title: string) => void;
+  onMoved: () => void;
 }) {
   const [state, setState] = useState<CodexStream>(initialCodex);
   const latest = useRef(state);
@@ -64,6 +69,9 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
   const replying = useRef(false);
   const [dispatching, setDispatching] = useState(false);
   const sending = useRef(false);
+  const sentHere = useRef(false);
+  const moving = useRef(false);
+  const [moveTo, setMoveTo] = useState<{ peer: Peer; auto: boolean }>();
   const run = useRef("");
   const opening = useRef<Event[] | null>(null);
   const seq = useRef(0);
@@ -107,6 +115,7 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
     let unlisten: (() => void) | undefined;
     setReady(false);
     setFailure("");
+    sentHere.current = false;
     seq.current = 0;
     put(initialCodex);
     void (async () => {
@@ -117,6 +126,10 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
         if (m.method === "chiispace/exit") { setReady(false); put({ ...latest.current, busy: false, prompts: [] }); report(m.params.error || "Codex 연결이 종료됐다"); return; }
         if (m.method === "account/rateLimits/updated") { updateCodexUsage(m.params); return; }
         if (opening.current) { opening.current.push(payload); return; }
+        if (chat.imported && sentHere.current && m.method === "turn/completed"
+          && m.params.threadId === latest.current.thread && m.params.turn.status === "completed") {
+          onChange(id, { imported: false });
+        }
         if (m.method === "thread/name/updated" && m.params.threadId === latest.current.thread && m.params.threadName) onTitle(id, m.params.threadName);
         put(reduceCodex(latest.current, m));
       });
@@ -128,7 +141,21 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
         await request("initialize", { clientInfo: { name: "chiispace", title: "치이스페", version: "0.1.0" }, capabilities: { experimentalApi: true } });
         if (!active) return;
         // 터미널의 /resume·/cd로 폴더도 달라질 수 있다. 복원은 서버가 저장한 현재 폴더를 따른다.
-        const options = chat.session ? { threadId: chat.session } : chat.cwd ? { cwd: chat.cwd } : {};
+        const options: Data = chat.session ? { threadId: chat.session } : chat.cwd ? { cwd: chat.cwd } : {};
+        let localPermissions: Data | undefined;
+        if (chat.imported) {
+          // Resume can inherit the sender's approval and sandbox from the rollout. Use the receiving project's effective defaults.
+          localPermissions = await request("thread/start", { cwd: chat.cwd, ephemeral: true });
+          if (!active) return;
+          const { activePermissionProfile, approvalsReviewer, approvalPolicy, runtimeWorkspaceRoots } = localPermissions;
+          const profile = activePermissionProfile?.id;
+          const sandbox = sandboxModes[localPermissions.sandbox?.type];
+          if ((!profile && !sandbox) || !approvalPolicy || !approvalsReviewer) {
+            throw new Error("받는 PC의 Codex 권한 설정을 확인하지 못했다");
+          }
+          Object.assign(options, { cwd: chat.cwd, approvalPolicy, approvalsReviewer, runtimeWorkspaceRoots,
+            ...(profile ? { permissions: profile } : { sandbox }) });
+        }
         let unstarted = !chat.session;
         let opened: Awaited<ReturnType<typeof openThread>>;
         try {
@@ -140,6 +167,10 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
           unstarted = true;
         }
         if (!active) return;
+        if (localPermissions && ["approvalPolicy", "approvalsReviewer", "sandbox", "activePermissionProfile"].some(
+          key => JSON.stringify(opened.result[key]) !== JSON.stringify(localPermissions[key]))) {
+          throw new Error("받는 PC의 Codex 권한으로 대화를 열지 못했다");
+        }
         applyThread(opened, unstarted, chat);
         titled.current = !unstarted;
         const choices: Data[] = [];
@@ -176,7 +207,7 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
     return () => onDisconnect(id, thread, token);
   }, [id, ready, thread, onDisconnect]);
   const agentsBusy = state.agents.some(agentActive);
-  useEffect(() => { onBusy(id, (!ready && !failure) || state.busy || dispatching || (ready && agentsBusy)); }, [id, ready, failure, state.busy, dispatching, agentsBusy, onBusy]);
+  useEffect(() => { onBusy(id, (!ready && !failure) || state.busy || dispatching || !!moveTo || (ready && agentsBusy)); }, [id, ready, failure, state.busy, dispatching, agentsBusy, moveTo, onBusy]);
   const unknownAgents = state.agents.filter(a => a.status === "unknown").map(a => a.thread).join(",");
   useEffect(() => {
     let active = true;
@@ -199,12 +230,12 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
     if (run.current === token) change();
   };
   const changeIdleThread = (change: () => void) => {
-    if (!ready || sending.current || latest.current.busy || latest.current.agents.some(agentActive)) return;
+    if (!ready || moving.current || sending.current || latest.current.busy || latest.current.agents.some(agentActive)) return;
     sending.current = true; setDispatching(true);
     void releaseThread(change).catch(report).finally(() => { sending.current = false; setDispatching(false); });
   };
   useImperativeHandle(ref, () => async () => {
-    if (sending.current || replying.current || latest.current.busy || latest.current.agents.some(agentActive)) {
+    if (moving.current || sending.current || replying.current || latest.current.busy || latest.current.agents.some(agentActive)) {
       throw new Error("진행 중인 답과 서브에이전트가 끝난 뒤 터미널로 옮겨 줘");
     }
     sending.current = true;
@@ -221,6 +252,7 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
     }
   });
   const send = async (text: string, images?: readonly Pick<Picture, "url">[], allowCommands = true) => {
+    if (moving.current) throw new Error("다른 PC로 이사하는 중이야");
     if (!ready || sending.current) throw new Error("Codex 연결을 기다려 줘");
     sending.current = true; setDispatching(true); setFailure("");
     try {
@@ -279,6 +311,7 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
       const input = codexInput(prompt ?? text, images);
       const steering = current.busy && current.turn;
       const options = settingsRef.current;
+      sentHere.current = true;
       const result = steering
         ? await request("turn/steer", { threadId: current.thread, expectedTurnId: current.turn, input })
         : await request("turn/start", { threadId: current.thread, input, model: options.model,
@@ -310,6 +343,7 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
     },
   };
   const answer = async (prompt: Request, result?: Data, error?: string) => {
+    if (moving.current) throw new Error("다른 PC로 이사하는 중이야");
     if (replying.current) throw new Error("다른 요청에 답하는 중이다");
     replying.current = true;
     setAnswering(prompt.id); setFailure("");
@@ -354,7 +388,7 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
     return () => { active = false; void off.then(fn => fn()); };
   }, [id]);
   const selected = models.find(m => m.model === settings.model || m.id === settings.model);
-  const disabled = !ready || state.busy || dispatching || agentsBusy;
+  const disabled = !ready || state.busy || dispatching || agentsBusy || !!moveTo;
   const rendered = codexItems(state.entries);
   // 입력바 위 줄은 Claude 칸과 같은 부품(StreamBar)이다. 항목·순서·상태 표가 두 칸에서 같아야 한다.
   const policy = typeof settings.approvalPolicy === "string" ? settings.approvalPolicy : "custom";
@@ -396,6 +430,29 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
     ],
   };
   const toolbar = <StreamBar {...bar} />;
+  const moveBlock = () => moveLock({ agent: "codex", alive: ready && !!run.current, moving: moving.current,
+    busy: latest.current.busy || sending.current || replying.current || latest.current.prompts.some(blockingPrompt),
+    tasks: latest.current.agents.filter(agentActive).length, talked: !chat.unstarted && !!latest.current.entries.length });
+  const move = (peer: Peer, auto: boolean) => {
+    const why = moveBlock();
+    if (why) { report(why); return; }
+    moving.current = true;
+    setMoveTo({ peer, auto });
+  };
+  const dropTo = useRef<(peer: string) => void>(() => {});
+  dropTo.current = (peer) => {
+    const token = run.current;
+    void invoke<{ peers: Peer[] }>("remote_status").then(({ peers }) => {
+      const target = peers.find(p => p.id === peer);
+      if (target && run.current === token) move(target, true);
+    }, report);
+  };
+  const moveReason = moveBlock();
+  useEffect(() => {
+    setMovable(id, { lock: moveReason, drop: (peer) => dropTo.current(peer) });
+    return () => setMovable(id, null);
+  }, [id, moveReason]);
+  const peers = useRef<Peer[]>([]);
   // 지난 대화는 서버가 준 목록에서 사용자가 고른다. 서버가 준 id 라 그대로 thread/resume 한다(CLAUDE.md "새 Codex 칸은 서버가 준 ID만").
   const titles = useRef(new Map<string, string>());
   const paneCommands: PaletteCommand[] = [
@@ -418,6 +475,16 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
         changeIdleThread(() => { onTitle(id, titles.current.get(v) || "지난 대화"); onResume(id, v); });
       },
     }]),
+    ...(moveReason ? [] : [{
+      name: "move",
+      hint: "다른 PC로 대화 옮기기",
+      empty: "[폰 연결]에서 다른 PC를 먼저 이어 줘",
+      load: async () => {
+        peers.current = (await invoke<{ peers: Peer[] }>("remote_status")).peers;
+        return peers.current.map(p => ({ value: p.id, label: p.name, hint: "짝지은 PC" }));
+      },
+      run: (value?: string) => { const peer = peers.current.find(p => p.id === value); if (peer) move(peer, false); },
+    }]),
     { name: "login", hint: "로그인 — 새 탭의 터미널에서 codex login", run: () => onTerminal("codex login", "로그인") },
     { name: "logout", hint: "로그아웃 — 새 탭의 터미널에서 codex logout", run: () => onTerminal("codex logout", "로그아웃") },
   ];
@@ -429,9 +496,9 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
   return <>
     <div className="pane-body stream-body" />
     <ChatPane agent="codex" root={chat.cwd} id={state.thread} paneId={id} slug={slug} name={name}
-      live={ready && !dispatching} working={state.busy || dispatching}
+      live={ready && !dispatching && !moveTo} working={state.busy || dispatching}
       waiting={state.prompts.some(p => p.params.threadId === state.thread && blockingPrompt(p))}
-      unavailable={dispatching ? "메시지 보내는 중" : failure || state.error ? "Codex 연결 실패 · 오류를 확인하고 다시 연결해 줘" : "Codex 연결 중 · 잠시 기다려 줘"}
+      unavailable={moveTo ? "다른 PC로 이사하는 중" : dispatching ? "메시지 보내는 중" : failure || state.error ? "Codex 연결 실패 · 오류를 확인하고 다시 연결해 줘" : "Codex 연결 중 · 잠시 기다려 줘"}
       fresh={!state.entries.length} transport={transport} content={rendered} toolbar={toolbar} commands={commands}
       activity={<CodexSubagents agents={state.agents} prompts={state.prompts} />}
       subagent={subagent}
@@ -442,6 +509,10 @@ export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, o
           <pre>{inspection.text}</pre>
         </section>}
         <CodexRequestCards state={state} disabled={answering !== null} answer={(p, result, error) => void answer(p, result, error).catch(report)} />
+        {moveTo && <MoveCard peer={moveTo.peer} auto={moveTo.auto} cwd={chat.cwd} session={state.thread}
+          codex={{ pane: id, run: run.current }} title={title} slug={slug} name={name}
+          onMoved={() => { void stop().catch(report).finally(onMoved); }}
+          onClose={() => { moving.current = false; setMoveTo(undefined); }} />}
         {(failure || state.error) && <div className="note bad" role="alert">{failure || state.error}</div>}
         {!ready && failure && <button className="ask-go" onClick={async () => {
           if (reconnecting.current) return;

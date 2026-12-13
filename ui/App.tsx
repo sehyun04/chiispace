@@ -15,7 +15,7 @@ import {
   type ShellKind,
 } from "./session";
 import { Pane } from "./Pane";
-import { savedStreams } from "./stream-session";
+import { savedStreams, type StreamChat } from "./stream-session";
 import { Sidebar, type AgentKind } from "./Sidebar";
 import { SplitPicker, type SplitChoice } from "./SplitPicker";
 import { useGit } from "./git";
@@ -364,17 +364,21 @@ export default function App() {
 
   /** 다른 PC 에서 이사 온 대화(MoveOffer). 새 탭의 대화창으로 연다. 이 PC 에 같은 대화가 떠 있으면 그 칸을 다시 열어
    *  받은 파일을 읽게 한다 — 그대로 두면 그 칸의 claude 가 옛 대화에 이어 써서 둘이 갈라진다. */
-  const { resume: resumeStream } = streams;
+  const { resume: resumeStream, reopen } = streams;
   const moveIn = useCallback((m: MovedIn) => {
-    const open = Object.entries(streamMap).find(([, c]) => c.agent === "claude" && c.session === m.session)?.[0];
+    const chat: StreamChat = m.agent === "codex"
+      ? { agent: "codex", session: m.session, cwd: m.cwd, imported: true }
+      : { agent: "claude", session: m.session, cwd: m.cwd };
+    const open = Object.entries(streamMap).find(([, c]) => c.agent === m.agent && c.session === m.session)?.[0];
     if (open) {
-      resumeStream(open, m.session);
+      if (chat.agent === "codex") reopen(open, chat);
+      else resumeStream(open, m.session);
       const ti = tabsNow.current.findIndex((t) => t.layout && L.leaves(t.layout).includes(open));
       if (ti >= 0) selectPane(ti, open);
       return;
     }
     const id = `%${nextPane.current++}`;
-    adopt({ [id]: { agent: "claude", session: m.session, cwd: m.cwd } });
+    adopt({ [id]: chat });
     setPaneTitles((t) => ({ ...t, [id]: m.title || "이사 온 대화" }));
     // 보낸 PC 의 얼굴을 그대로 쓴다. 이 PC 에서 이미 다른 칸이 맡고 있으면 새로 고르게 둔다(useCasting).
     if (m.slug && bySlug.has(m.slug)) {
@@ -385,7 +389,7 @@ export default function App() {
       setActive(ts.length);
       return [...ts, { key: `t${nextTab.current++}`, layout: L.leaf(id), root: m.cwd, focus: id }];
     });
-  }, [streamMap, resumeStream, selectPane, adopt, setCasting]);
+  }, [streamMap, resumeStream, reopen, selectPane, adopt, setCasting]);
   const knownFolders = useMemo(
     () => [...new Set([...tabs.map((t) => t.root), ...Object.values(streamMap).map((c) => c.cwd)].filter((p): p is string => !!p))],
     [tabs, streamMap],

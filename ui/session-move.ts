@@ -5,9 +5,11 @@
 export type Git = { origin?: string | null; branch?: string | null; head?: string | null; dirty: number };
 /** 받은 대화가 받는 PC 에 있던 같은 대화와 어떤 사이인가(session_move.rs `Relation`). */
 export type Relation = "new" | "behind" | "same" | "ahead" | "split";
-export type Pack = { session: string; cwd: string; git: Git; files: { rel: string; gz: string }[]; bytes: number };
+export type MoveAgent = "claude" | "codex";
+export type Pack = { agent?: MoveAgent; session: string; cwd: string; git: Git; files: { rel: string; gz: string }[]; bytes: number };
 /** 받는 PC 화면에 오는 이사 하나(session_move.rs `offer` 가 내는 `remote:move-offer`). */
 export type MoveOffer = {
+  agent?: MoveAgent;
   offer: number;
   from: string;
   session: string;
@@ -28,7 +30,7 @@ export type Peer = { id: string; name: string; page: string; added: number };
 export function moveOffer(pack: Pack, pane: { title?: string; slug?: string; name?: string }) {
   return {
     v: 1,
-    agent: "claude",
+    agent: pack.agent ?? "claude",
     session: pack.session,
     cwd: pack.cwd,
     git: pack.git,
@@ -69,9 +71,9 @@ export const askBeforeSend = (git: Git) => git.dirty > 0;
 
 /** 이 칸을 지금 이사 보낼 수 없는 까닭. 없으면 null. 일하는 중·서브에이전트가 도는 중에 옮기면 그 일이 끊기고,
  *  주고받은 말이 없으면 옮길 대화 파일이 없다. */
-export function moveLock(p: { alive: boolean; busy: boolean; tasks: number; talked: boolean; moving: boolean }): string | null {
+export function moveLock(p: { agent?: MoveAgent; alive: boolean; busy: boolean; tasks: number; talked: boolean; moving: boolean }): string | null {
   if (p.moving) return "이사하는 중이다";
-  if (!p.alive) return "claude 가 안 떠 있다";
+  if (!p.alive) return p.agent === "codex" ? "Codex가 연결되지 않았다" : "claude 가 안 떠 있다";
   if (p.busy) return "일하는 중 — 답이 끝난 뒤에 옮긴다";
   if (p.tasks) return "서브에이전트가 도는 중 — 끝난 뒤에 옮긴다";
   if (!p.talked) return "아직 주고받은 말이 없다";
@@ -109,12 +111,12 @@ export const pcState = (status: string | undefined): PcState =>
   status === "open" ? "on" : status === "pc-offline" ? "off" : status === "forgot" ? "forgot" : "wait";
 
 /** 옆칸의 PC 줄 아래 작은 글. 늘 보이는 줄이라 끌지 않을 때는 그 PC 의 상태와 쓰는 법을, 끄는 동안은 놓을 수 있는지와 그 까닭을
- *  적는다. 적어 두지 않은 칸(터미널·Codex)도 끌 수 있으니 못 옮기는 까닭을 보인다. 꺼진 PC 에는 놓지 못한다 — 놓아 봐야 보내다 실패한다. */
+ *  적는다. 적어 두지 않은 칸도 끌 수 있으니 못 옮기는 까닭을 보인다. 꺼진 PC 에는 놓지 못한다. */
 export function pcNote(p: { dragging: boolean; movable: boolean; lock: string | null; over: boolean; state: PcState }): { text: string; lock: boolean } {
   if (p.state === "forgot") return { text: "이 PC 를 잊었다 — [폰 연결]에서 다시 이어 줘", lock: true };
   if (!p.dragging) return { text: p.state === "on" ? "켜짐 · 칸을 끌어 놓으면 이사" : p.state === "off" ? "꺼져 있다" : "잇는 중", lock: false };
   if (p.state === "off") return { text: "꺼져 있다 — 켜져 있어야 옮긴다", lock: true };
-  if (!p.movable) return { text: "Claude 대화창 칸만 옮긴다", lock: true };
+  if (!p.movable) return { text: "대화창 칸을 놓으면 옮길 수 있다", lock: true };
   if (p.lock) return { text: p.lock, lock: true };
   return { text: p.over ? "놓으면 옮기고 이 칸은 닫는다" : "여기에 놓는다", lock: false };
 }
