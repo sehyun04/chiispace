@@ -51,7 +51,7 @@ export type PaneProps = {
   onCommitName: (value: string) => void;
   onCancelRename: () => void;
   onClose: () => void;
-  onToTerminal: () => void;
+  onToTerminal: (releaseCodex?: () => Promise<void>) => void;
   onToStream: () => void;
   // 아래는 칸 id 를 받는 안정적인 콜백이다 — 매번 새로 만들면 그 칸들이 통로를 다시 붙인다.
   onTermTitle: (id: string, title: string) => void;
@@ -69,6 +69,7 @@ export type PaneProps = {
 
 export function Pane(p: PaneProps) {
   const { id, view, stat, slug } = p;
+  const releaseCodex = useRef<(() => Promise<void>) | null>(null);
   const working = isAgentWorking(view);
   const who = bySlug.get(slug ?? "")?.name;
   return (
@@ -110,7 +111,7 @@ export function Pane(p: PaneProps) {
         {p.stream?.agent === "claude" || p.stream?.agent === "codex" || (!p.stream && (stat?.agent === "claude" || stat?.agent === "codex")) ? (
           <ModeSwitch
             chat={!!p.stream}
-            toTerminal={p.streamBusy
+            toTerminal={p.switching ? "현재 대화를 터미널로 옮기는 중" : p.streamBusy
               ? "일하는 중에는 옮기지 않는다 — 하던 답이 끊긴다"
               : p.stream?.agent === "codex" && p.stream.settingsPending
                 ? "모델·추론·권한 변경을 적용한 뒤 터미널로 옮겨 줘"
@@ -128,7 +129,7 @@ export function Pane(p: PaneProps) {
                 ? "claude 가 이 대화를 아직 알려 주지 않았다 — 첫 말을 주고받으면 옮길 수 있다"
                   : null
             }
-            onTerminal={p.onToTerminal}
+            onTerminal={() => p.onToTerminal(releaseCodex.current ?? undefined)}
             onChat={p.onToStream}
           />
         ) : null}
@@ -140,8 +141,8 @@ export function Pane(p: PaneProps) {
           ×
         </button>
       </header>
-      {!p.stream && (p.switching || p.switchError) && <div className="mode-note note" role={p.switching ? "status" : "alert"}>
-        {p.switching ? "현재 대화를 확인하고 대화창으로 옮기는 중" : p.switchError}
+      {(p.switching || p.switchError) && <div className="mode-note note" role={p.switching ? "status" : "alert"}>
+        {p.switching ? (p.stream ? "Codex 연결이 종료되기를 기다리는 중" : "현재 대화를 확인하고 대화창으로 옮기는 중") : p.switchError}
       </div>}
       {/* 일하는 동안 칸 테두리를 따라 그 칸 아이 색 띠가 돈다. 머리줄 밑의 가는 띠는 여러 칸을 띄워 두면
           곁눈으로 잘 안 보였다 — 테두리는 칸 어디를 보고 있어도 눈에 걸린다.
@@ -164,7 +165,7 @@ export function Pane(p: PaneProps) {
         <SubPane id={id} sub={p.sub} slug={slug} onTitle={p.onStreamTitle} codexRun={p.codexSubRun} />
       ) : p.stream?.agent === "codex" ? (
         // Codex 서버는 thread/start 뒤에도 이전 대화를 쥘 수 있어 대화가 바뀔 때 통로도 바꾼다.
-        <CodexStreamPane key={`${p.stream.cwd}#${p.streamEpoch}`} id={id} chat={p.stream as CodexChat}
+        <CodexStreamPane ref={releaseCodex} key={`${p.stream.cwd}#${p.streamEpoch}`} id={id} chat={p.stream as CodexChat}
           slug={slug} name={who}
           focused={p.on}
           onTitle={p.onStreamTitle} onBusy={p.onStreamBusy} onChange={p.onCodexChange} onFolder={p.onFolder}

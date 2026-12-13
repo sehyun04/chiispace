@@ -12,7 +12,7 @@ const exe = process.env.CHIISPACE_TEST_EXE;
 const codex = process.env.CHIISPACE_TEST_REAL_CODEX;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test("Codex 대화창과 터미널은 현재 대화로 왕복하고 빈 대화는 새로 연다", { skip: !exe || !codex, timeout: 240000 }, async () => {
+test("Codex 대화창과 터미널은 현재 대화로 왕복하고 빈 대화는 새로 연다", { skip: !exe || !codex, timeout: 240000 }, async (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), "chiispace-codex-switch-"));
   const home = path.join(root, "codex-state"), project = path.join(root, "project"), empty = path.join(root, "empty");
   const state = path.join(root, "session.json"), probe = "/" + randomUUID();
@@ -84,13 +84,24 @@ test("Codex 대화창과 터미널은 현재 대화로 왕복하고 빈 대화�
     const pathKey = Object.keys(env).find(key => key.toLowerCase() === "path");
     if (process.env.CHIISPACE_TEST_CODEX_PATH !== "inherited") env[pathKey] = `${path.dirname(codex)};${env[pathKey]}`;
     env.CHIISPACE_PROBE_MS = "500";
-    env.CHIISPACE_PROBE = `(() => { let pending = false; setInterval(async () => {
+    env.CHIISPACE_PROBE = `(() => {
+      let pending = false, delayStop = false, releaseStop;
+      const fetchNow = window.fetch.bind(window);
+      window.fetch = (url, options) => {
+        if (!delayStop || !String(url).endsWith('/codex_stream_stop')) return fetchNow(url, options);
+        delayStop = false;
+        return new Promise(resolve => {
+          releaseStop = () => { releaseStop = undefined; resolve(fetchNow(url, options)); };
+        });
+      };
+      setInterval(async () => {
       if (pending) return; pending = true;
       try {
         const panes = {};
         for (const slot of document.querySelectorAll('[data-pane]')) {
           const over = slot.querySelector('.chat-over'), id = slot.dataset.pane, b = window.__terms?.[id]?.buffer.active;
           panes[id] = { stream: !!over?.querySelector('.stream-bar'), xterm: !!slot.querySelector('.xterm'),
+            waitingForStop: !!releaseStop,
             error: [...slot.querySelectorAll('[role="alert"]')].map(e => e.textContent),
             disabled: over?.querySelector('.composer textarea')?.disabled,
             placeholder: over?.querySelector('.composer textarea')?.placeholder,
@@ -103,6 +114,8 @@ test("Codex 대화창과 터미널은 현재 대화로 왕복하고 빈 대화�
         const r = await fetch(${JSON.stringify(base + probe)}, {method:'POST',body:JSON.stringify(panes)});
         for (const c of await r.json()) {
           const slot = document.querySelector('[data-pane="' + c.id + '"]');
+          if (c.delayStop) delayStop = true;
+          if (c.releaseStop) releaseStop?.();
           if (c.input !== undefined) window.__terms?.[c.id]?.input(c.input);
           if (c.button) [...(slot?.querySelectorAll('.pane-head .mode button') ?? [])].find(e => e.textContent === c.button)?.click();
           if (c.approval) {
@@ -155,8 +168,15 @@ test("Codex 대화창과 터미널은 현재 대화로 왕복하고 빈 대화�
       const session = saved().streams["%0"].session;
       initialSession = session;
       assert.match(session, /^[0-9a-f]{8}-/i);
-      commands.push({ id: "%0", button: "터미널" });
-      await until(() => pane("%0").xterm && pane("%0").screen?.includes("SWITCH_REPLY"), "같은 대화의 TUI 복원", 40000);
+      await t.test("이전 Codex 연결의 종료가 늦어도 입력을 잠그고 같은 대화의 TUI를 연다", async () => {
+        commands.push({ id: "%0", button: "터미널", delayStop: true });
+        await until(() => pane("%0").waitingForStop, "이전 Codex 연결 종료 요청");
+        assert.equal(pane("%0").stream, true, "기존 Codex가 잠금을 놓기 전에 대화창을 닫음");
+        assert.equal(pane("%0").xterm, false, "기존 Codex가 잠금을 놓기 전에 터미널을 시작함");
+        await until(() => pane("%0").disabled === true, "이전 Codex 종료를 기다리는 동안 입력 잠금");
+        commands.push({ id: "%0", releaseStop: true });
+        await until(() => pane("%0").xterm && pane("%0").screen?.includes("SWITCH_REPLY"), "같은 대화의 TUI 복원", 40000);
+      });
       assert.equal(pane("%0").stream, false);
       await until(() => pane("%0").buttons.some(b => b.text === "대화창" && !b.disabled), "대화창 왕복 단추");
       await until(() => saved().procs?.["%0"]?.codexLaunch && saved().keepTerminal?.includes("%0"), "터미널 복원 정보 저장");

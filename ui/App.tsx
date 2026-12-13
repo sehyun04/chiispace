@@ -495,7 +495,7 @@ export default function App() {
                           focusPane(s.id);
                         }}
                         onClose={() => closePane(s.id)}
-                        onToTerminal={() => streams.toTerminal(s.id, agents.seed)}
+                        onToTerminal={(releaseCodex) => void streams.toTerminal(s.id, agents.seed, releaseCodex)}
                         onToStream={() =>
                           // 터미널 쪽에서 알던 것(복원 명령·명부 id)은 옮기는 순간 같이 놓는다.
                           void streams.toStream(

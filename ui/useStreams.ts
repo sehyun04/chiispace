@@ -83,11 +83,11 @@ export function useStreams(booted: boolean, tabs: Tab[], stat: Record<string, Pa
   }, []);
 
   /** 터미널 없는 칸을 같은 대화의 터미널 칸으로 다시 연다. `/config` 같은 터미널 메뉴가 필요할 때의 길이다.
-   *  같은 칸 자리에서 그리는 것만 바뀐다 — 통로는 그 칸이 내려가며 거두고, 터미널은 복원 명령으로 이어 연다.
+   *  Codex 터미널이 같은 대화를 이어 열기 전에 대화창이 쓰기 잠금을 놓아야 한다.
    *  되돌린 칸은 다음에 켜도 터미널로 둔다. 어느 명령으로 열지는 부른 쪽(`seed`)이 건다. */
-  const toTerminal = useCallback(async (id: string, seed: (id: string, s: Seed) => void) => {
+  const toTerminal = useCallback(async (id: string, seed: (id: string, s: Seed) => void, releaseCodex?: () => Promise<void>) => {
     const c = streamsNow.current[id];
-    if (!c || streamBusy[id]) return;
+    if (!c || streamBusy[id] || pending.current.has(id)) return;
     if (c.agent === "codex" && c.settingsPending) return;
     // 두 통로 모두 폴더 없이 연 대화창은 홈에서 돈다. 터미널도 같은 자리에서 열어야 한다.
     const cwd = c.cwd || ((await invoke<string | null>("home_dir").catch(() => null)) ?? "");
@@ -95,10 +95,22 @@ export function useStreams(booted: boolean, tabs: Tab[], stat: Record<string, Pa
     if (c.agent === "codex") {
       // 서버가 준 ID만 명령줄에 쓴다. 전송한 대화의 ID가 깨졌다면 새 대화로 바꿔 열지 않는다.
       if (!c.unstarted && c.session && !isSessionId(c.session)) return;
-      if (streamsNow.current[id] !== c) return;
-      seed(id, { cmd: !c.unstarted && isSessionId(c.session) ? `codex resume ${c.session}` : "codex", auto: true, cwd });
-      setStreams((st) => without(st, id));
-      setKeepTerm((k) => ({ ...k, [id]: true }));
+      if (!releaseCodex || streamsNow.current[id] !== c || pending.current.has(id)) return;
+      pending.current.add(id);
+      setSwitching(s => ({ ...s, [id]: true }));
+      setSwitchError(s => without(s, id));
+      try {
+        await releaseCodex();
+        if (!livePanes.current.has(id) || streamsNow.current[id] !== c) return;
+        seed(id, { cmd: !c.unstarted && isSessionId(c.session) ? `codex resume ${c.session}` : "codex", auto: true, cwd });
+        setStreams((st) => without(st, id));
+        setKeepTerm((k) => ({ ...k, [id]: true }));
+      } catch (e) {
+        if (livePanes.current.has(id)) setSwitchError(s => ({ ...s, [id]: String(e) }));
+      } finally {
+        pending.current.delete(id);
+        setSwitching(s => without(s, id));
+      }
       return;
     }
     const size = await invoke<number>("claude_transcript_size", { root: c.cwd, id: c.session }).catch(() => 0);

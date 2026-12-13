@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -20,7 +20,8 @@ import type { SubTarget } from "./SubagentView";
 
 type Session = Extract<StreamChat, { agent: "codex" }>;
 type Event = { id: string; run: string; seq: number; message: Data };
-export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy, onChange, onAgents, onDisconnect, onFolder, onResume, onNew, onTerminal }: {
+export function CodexStreamPane({ ref, id, chat, slug, name, focused, onTitle, onBusy, onChange, onAgents, onDisconnect, onFolder, onResume, onNew, onTerminal }: {
+  ref: Ref<() => Promise<void>>;
   id: string; chat: Session; slug?: string; name?: string; focused: boolean;
   onTitle: (id: string, title: string) => void;
   onBusy: (id: string, busy: boolean) => void;
@@ -202,6 +203,23 @@ export function CodexStreamPane({ id, chat, slug, name, focused, onTitle, onBusy
     sending.current = true; setDispatching(true);
     void releaseThread(change).catch(report).finally(() => { sending.current = false; setDispatching(false); });
   };
+  useImperativeHandle(ref, () => async () => {
+    if (sending.current || replying.current || latest.current.busy || latest.current.agents.some(agentActive)) {
+      throw new Error("진행 중인 답과 서브에이전트가 끝난 뒤 터미널로 옮겨 줘");
+    }
+    sending.current = true;
+    setDispatching(true);
+    try {
+      await stop();
+    } catch (e) {
+      report(e);
+      throw e;
+    } finally {
+      setReady(false);
+      sending.current = false;
+      setDispatching(false);
+    }
+  });
   const send = async (text: string, images?: readonly Pick<Picture, "url">[], allowCommands = true) => {
     if (!ready || sending.current) throw new Error("Codex 연결을 기다려 줘");
     sending.current = true; setDispatching(true); setFailure("");
