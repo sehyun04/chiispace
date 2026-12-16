@@ -73,7 +73,7 @@ xterm.js 같은 소비자를 처음부터 상정하고 만들어져 있다.
 | `ui/app.css`, `ui/theme.css` | 치이카와 테마 |
 
 값을 치르고 알아낸 결정들("왜 이렇게 짰지" 하고 정리하면 그대로 깨지는 것들)은
-[CLAUDE.md](./CLAUDE.md) 에 번호를 달아 모아 두었다.
+[CLAUDE.md](./CLAUDE.md) 에 규칙으로, 번호와 사연은 [결정과 그 이유](docs/DECISIONS.md)에 모아 두었다.
 
 ## 되는 것
 
