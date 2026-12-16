@@ -212,49 +212,30 @@ pub fn claude_conversations(app: AppHandle, root: String) -> Vec<Conversation> {
     found.into_iter().map(|(modified, id, path)| Conversation { title: conversation_title(&path), id, modified }).collect()
 }
 
-/// 대화 원문 그대로. 말풍선은 이것을 직접 뜯는다.
+/// 대화창이 뜯을 원문. 말풍선은 이것을 직접 뜯는다.
 ///
-/// 줄이지도 색을 입히지도 않는다. 화면이 뜯을 **데이터**라 도구 호출도 생각도 다 필요하고,
-/// 한 줄이라도 깎으면 그만큼 화면에서 사라진다.
+/// 줄은 깎지 않고 화면이 안 읽는 칸·요청 기록·도구가 돌려준 그림만 걷는다(phone_transcript.rs, PC 몫). 끝 8MB 를 날것으로
+/// 주던 때는 claude 2.1.34x 가 턴마다 요청 기록을 붙여 30~48MB 대화에서 위로 올려도 몇 마디뿐이었다(12월 16일 사용자).
 ///
 /// 앱이 고르는 것은 아무것도 없다 — 어느 대화를 줄지는 `id` 로 불러온 쪽이
 /// 정한다. 파일을 뒤져 칸에 대화를 붙이던 길과는 무관하다.
-#[tauri::command]
+// 긴 대화를 처음 줄이는 데 수백 ms 가 든다. 메인 스레드에서 돌면 켤 때 칸 수만큼 창이 멎는다.
+#[tauri::command(async)]
 pub fn claude_transcript_raw(app: AppHandle, root: String, id: String) -> String {
-    session_file(&app, &root, &id).map(|p| read_tail(&p)).unwrap_or_default()
+    session_file(&app, &root, &id).map(|p| pc_tail(&p)).unwrap_or_default()
 }
 
 /// 폰이 받는 대화 원문. 파일이 자랄 때마다 통째로 다시 받으므로, 화면에 안 나오는 것을 걷고 끝에서 `max` 만큼(phone_transcript.rs).
 pub(crate) fn transcript_tail(app: &AppHandle, root: &str, id: &str, max: usize) -> String {
-    session_file(app, root, id).map(|p| crate::phone_transcript::tail(&p, max)).unwrap_or_default()
+    session_file(app, root, id).map(|p| crate::phone_transcript::tail(&p, max, &crate::phone_transcript::PHONE)).unwrap_or_default()
 }
 
-/// 대화 파일의 끝부분을 줄 단위로. 본 대화와 서브에이전트 대화가 같이 쓴다.
-fn read_tail(path: &std::path::Path) -> String {
-    // 긴 대화는 수십 MB 까지 간다. 통째로 웹뷰에 넘기면 그리기 전에 멎는다.
-    read_tail_max(path, 8 * 1024 * 1024)
-}
+/// PC 대화창에 넘기는 몫. 줄인 뒤에 재므로 날것 8MB 보다 훨씬 긴 대화가 든다. 더 키우면 칸이 여럿일 때 웹뷰가 무거워진다.
+const PC_TAIL: usize = 8 * 1024 * 1024;
 
-fn read_tail_max(path: &std::path::Path, max: u64) -> String {
-    use std::io::{BufRead, BufReader, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let cut = len > max;
-    if cut {
-        let _ = f.seek(SeekFrom::Start(len - max));
-    }
-    let mut r = BufReader::new(f);
-    if cut {
-        // 자른 자리의 첫 줄은 반 토막이라 파싱되지 않는다.
-        let mut half = String::new();
-        let _ = r.read_line(&mut half);
-    }
-    let mut out = String::new();
-    for line in r.lines().map_while(Result::ok) {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out
+/// 본 대화와 서브에이전트 대화가 같이 쓴다.
+fn pc_tail(path: &std::path::Path) -> String {
+    crate::phone_transcript::tail(path, PC_TAIL, &crate::phone_transcript::PC)
 }
 
 // ── 서브에이전트 대화 ────────────────────────────────────────────
@@ -322,9 +303,9 @@ fn subagent_file(app: &AppHandle, root: &str, id: &str, agent: &str) -> Option<s
 }
 
 /// 서브에이전트 대화 원문. 본 대화와 같은 모양이라 같은 방식으로 뜯는다(레코드가 전부 사이드체인이다).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn claude_subagent_raw(app: AppHandle, root: String, id: String, agent: String) -> String {
-    subagent_file(&app, &root, &id, &agent).map(|p| read_tail(&p)).unwrap_or_default()
+    subagent_file(&app, &root, &id, &agent).map(|p| pc_tail(&p)).unwrap_or_default()
 }
 
 /// 서브에이전트 대화 파일의 크기. 바뀔 때만 원문을 다시 받는다(본 대화와 같은 이유).
@@ -337,7 +318,7 @@ pub fn claude_subagent_size(app: AppHandle, root: String, id: String, agent: Str
 
 #[cfg(test)]
 mod subagent_tests {
-    use super::{agent_shaped, read_tail, subagents_at, SubagentInfo};
+    use super::{agent_shaped, subagents_at, SubagentInfo};
 
     #[test]
     fn lists_subagents_with_what_they_were_asked() {
@@ -382,14 +363,6 @@ mod subagent_tests {
         assert!(!agent_shaped(&"a".repeat(65)));
     }
 
-    #[test]
-    fn reads_whole_lines_only() {
-        let p = std::env::temp_dir().join(format!("chiispace-tail-{}.jsonl", std::process::id()));
-        std::fs::write(&p, "{\"a\":1}\n{\"b\":2}\n").unwrap();
-        assert_eq!(read_tail(&p), "{\"a\":1}\n{\"b\":2}\n");
-        assert_eq!(read_tail(&p.with_extension("없음")), "");
-        let _ = std::fs::remove_file(&p);
-    }
 }
 
 /// 이 pid 가 돌리는 claude 대화의 id. **추측하지 않는다.**
